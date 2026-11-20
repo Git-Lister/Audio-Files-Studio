@@ -1,6 +1,3 @@
-Here is the fully updated `README.md`. It reflects the massive architectural leap we've made: the multi-engine TTS system (F5-TTS, StyleTTS2), the complete Audio Studio (with recording, editing, and export), the LLM-powered Smart Cleanup, and the new single-form Wizard. 
-
-I've removed the emojis to keep it professional and strictly documented the new architecture, dependencies, and usage flows.
 
 ---
 
