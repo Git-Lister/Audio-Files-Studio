@@ -43,6 +43,11 @@ def get_backend(voice: VoiceProfile, **overrides: Any) -> TTSBackend:
     if backend_type == "f5":
         from .f5 import F5Backend
 
+        # F5-TTS accepts only speaker_wav, language, and speed.
+        # It does not support temperature/top_p/top_k/pitch/repetition_penalty/length_penalty/num_beams.
+        # The Vocalizer disables these sliders for F5 (vocalizer.py:455-459); values read into
+        # VoiceProfile are intentionally dropped here. Do not "fix" this by passing them — F5TTS.infer()
+        # has no **kwargs and would raise TypeError.
         return F5Backend(
             speaker_wav=voice.reference_wav,
             language=voice.language,

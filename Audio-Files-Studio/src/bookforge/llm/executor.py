@@ -17,12 +17,16 @@ def _classify_batch(
     absolute_start: int,
     system_prompt: str,
     build_user_prompt,
+    raw_sink: list[str] | None = None,
 ) -> list[LineDecision]:
     """Classify a single batch of lines. Returns list of decisions.
 
     On JSON parse failure, splits the batch in half and retries each half
     recursively. If a batch of 1 line still fails, returns an empty list
     for that line (it will be treated as 'uncertain' by the caller).
+
+    Raw model responses are appended to ``raw_sink`` when one is provided,
+    so the caller can report them if every batch fails.
     """
     import json as _json
 
@@ -45,6 +49,9 @@ def _classify_batch(
     except Exception as e:
         logger.warning(f"Batch at line {absolute_start} generation failed: {e}")
         raw = ""
+
+    if raw and raw_sink is not None:
+        raw_sink.append(raw)
 
     decisions: list[LineDecision] = []
     parse_ok = False
@@ -90,7 +97,12 @@ def _classify_batch(
         f"{mid} and {len(lines) - mid} and retrying."
     )
     left = _classify_batch(
-        engine, lines[:mid], absolute_start, system_prompt, build_user_prompt
+        engine,
+        lines[:mid],
+        absolute_start,
+        system_prompt,
+        build_user_prompt,
+        raw_sink=raw_sink,
     )
     right = _classify_batch(
         engine,
@@ -98,6 +110,7 @@ def _classify_batch(
         absolute_start + mid,
         system_prompt,
         build_user_prompt,
+        raw_sink=raw_sink,
     )
     return left + right
 
@@ -165,6 +178,7 @@ class Executor:
                 absolute_start=start,
                 system_prompt=system_prompt,
                 build_user_prompt=build_executor_user_prompt,
+                raw_sink=raw_batches,
             )
             all_decisions.extend(batch_decisions)
             if batch_decisions:

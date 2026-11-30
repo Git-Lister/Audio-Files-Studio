@@ -78,6 +78,7 @@ def view():
     progress_area = None
     progress_label = None
     progress_bar = None
+    saved_list: ui.column | None = None
 
     # ---- Helpers ----
     def enabled_rule_keys() -> set[str]:
@@ -127,8 +128,31 @@ def view():
             text_area.props(remove="readonly")
             state["dirty"] = False
 
-    def run_cleanup() -> str:
-        return clean(state["raw_extraction"], enabled_rule_keys())
+    def run_cleanup(text: str | None = None) -> str:
+        source = state["raw_extraction"] if text is None else text
+        return clean(source, enabled_rule_keys())
+
+    def apply_document_presets(doc_type: str) -> None:
+        """Enable the cleanup rules that suit the selected document type."""
+        wanted: dict[str, bool] = {}
+        if doc_type == "Academic":
+            wanted["strip_references_section"] = True
+            wanted["strip_footnote_markers"] = True
+        elif doc_type == "Fiction":
+            wanted["strip_junk_blocks"] = True
+            wanted["strip_references_section"] = False
+
+        changed: list[str] = []
+        for key, value in wanted.items():
+            cb = rule_checkboxes.get(key)
+            if cb is not None and cb.value != value:
+                cb.value = value
+                changed.append(key)
+        if changed:
+            safe_notify(
+                f"Applied {doc_type} preset: {', '.join(changed)}.",
+                type="info",
+            )
 
     def do_reclean() -> None:
         if not state["raw_extraction"]:
@@ -171,12 +195,24 @@ def view():
         a modal for the user to accept or reject proposed changes."""
         if text_area is None:
             return
+
+        doc_type = doc_type_select.value if doc_type_select else "Generic"
+        apply_document_presets(doc_type)
+
         if state.get("dirty", False):
             try:
-                current_text = text_area.value or ""
+                edited_text = text_area.value or ""
             except RuntimeError:
                 return
-            safe_notify("Analysing manually edited text. Rule-based cleanup will be skipped.", type="warning")
+            # Apply the deterministic rules to the edited text first, so the
+            # line indices the LLM returns match the text the review modal
+            # will later apply verdicts to.
+            current_text = run_cleanup(edited_text)
+            set_textarea_programmatically(current_text)
+            safe_notify(
+                "Applied rule-based cleanup to your edits before analysis.",
+                type="info",
+            )
         else:
             current_text = state["last_programmatic"] or ""
         if not current_text.strip():
@@ -205,17 +241,10 @@ def view():
         if progress_area is not None:
             progress_area.visible = True
         state["llm_progress"] = 0.0
-        state["llm_total"] = len(current_text.splitlines())
+        state["llm_total"] = len(current_text.split("\n"))
         if progress_bar is not None:
             progress_bar.set_value(0.0)
         timer = ui.timer(0.5, update_progress_ui)
-
-        doc_type = doc_type_select.value if doc_type_select else "Generic"
-        if doc_type == "Academic":
-            cb = rule_checkboxes.get("strip_references_section")
-            if cb and not cb.value:
-                cb.value = True
-                safe_notify("Enabled 'Remove References section' for Academic mode.", type="info")
 
         _start = time.monotonic()
         try:
@@ -271,7 +300,7 @@ def view():
         show_llm_review_modal(current_text, result)
 
     def show_llm_review_modal(original_text: str, result) -> None:
-        """Open a modal showing proposed changes, with per-item accept checkboxes."""
+        """Open a modal showing proposed changes using a virtualized table."""
         lines = original_text.split("\n")
 
         removals = [d for d in result.line_decisions if d.action == "remove"]
@@ -288,9 +317,20 @@ def view():
                     pass
             return
 
-        accept_checks: dict[int, ui.checkbox] = {}
+        # Build rows for the table
+        table_rows = []
+        for d in removals + headings:
+            if d.index < 0 or d.index >= len(lines):
+                continue
+            content = lines[d.index][:100] + ("…" if len(lines[d.index]) > 100 else "")
+            table_rows.append({
+                "line": d.index,
+                "action": d.action,
+                "content": content,
+                "reason": f"{d.reason} ({d.confidence})"
+            })
 
-        with ui.dialog() as dialog, ui.card().classes("w-full max-w-3xl"):
+        with ui.dialog() as dialog, ui.card().classes("w-full max-w-5xl"):
             ui.label("Smart Cleanup — review proposed changes").classes("text-h6")
             ui.markdown(
                 f"The LLM proposed **{len(removals)} removal(s)** and "
@@ -298,81 +338,45 @@ def view():
                 f"**{len(uncertain)} line(s)** as uncertain."
             )
 
-            with ui.scroll_area().classes("w-full h-96 q-my-md"):
-                if removals:
-                    ui.label("Proposed removals").classes("text-subtitle1 q-mt-md")
-                    for d in removals:
-                        if d.index < 0 or d.index >= len(lines):
-                            continue
-                        line_content = lines[d.index]
-                        preview = line_content[:120]
-                        if len(line_content) > 120:
-                            preview += "…"
-                        with ui.row().classes("items-start gap-2 q-py-xs"):
-                            cb = ui.checkbox(value=True)
-                            accept_checks[d.index] = cb
-                            with ui.column().classes("gap-0"):
-                                ui.label(f"Line {d.index}").classes("text-caption text-grey")
-                                ui.label(preview).classes("text-caption font-mono")
-                                if d.reason:
-                                    ui.label(f"Reason: {d.reason} ({d.confidence})").classes(
-                                        "text-caption text-grey-6"
-                                    )
+            # Actionable items table
+            if table_rows:
+                columns = [
+                    {'name': 'line', 'label': 'Line', 'field': 'line', 'align': 'left', 'sortable': True},
+                    {'name': 'action', 'label': 'Action', 'field': 'action', 'align': 'left'},
+                    {'name': 'content', 'label': 'Content', 'field': 'content', 'align': 'left'},
+                    {'name': 'reason', 'label': 'Reason', 'field': 'reason', 'align': 'left'},
+                ]
 
-                if headings:
-                    ui.label("Proposed headings").classes("text-subtitle1 q-mt-md")
-                    for d in headings:
-                        if d.index < 0 or d.index >= len(lines):
-                            continue
-                        line_content = lines[d.index]
-                        preview = line_content[:120]
-                        with ui.row().classes("items-start gap-2 q-py-xs"):
-                            cb = ui.checkbox(value=True)
-                            accept_checks[d.index] = cb
-                            with ui.column().classes("gap-0"):
-                                ui.label(f"Line {d.index} — will prefix with '# '").classes(
-                                    "text-caption text-grey"
-                                )
-                                ui.label(preview).classes("text-caption font-mono")
-                                if d.reason:
-                                    ui.label(f"Reason: {d.reason} ({d.confidence})").classes(
-                                        "text-caption text-grey-6"
-                                    )
+                table = ui.table(
+                    columns=columns,
+                    rows=table_rows,
+                    row_key='line',
+                    selection='multiple',
+                    pagination={'rowsPerPage': 15}
+                ).classes("w-full q-mb-md")
 
-                if uncertain:
-                    ui.label("Flagged as uncertain (no action proposed)").classes(
-                        "text-subtitle1 q-mt-md"
-                    )
-                    for d in uncertain:
-                        if d.index < 0 or d.index >= len(lines):
-                            continue
-                        line_content = lines[d.index]
-                        preview = line_content[:120]
-                        with ui.column().classes("gap-0 q-py-xs"):
-                            ui.label(f"Line {d.index}").classes("text-caption text-grey")
-                            ui.label(preview).classes("text-caption font-mono")
+                # Select all by default
+                table.selected = table_rows
+
+            # Uncertain items (just a text list, no checkboxes)
+            if uncertain:
+                with ui.expansion(f"Show {len(uncertain)} uncertain items", icon="help_outline").classes("w-full"):
+                    with ui.scroll_area().classes("h-48 w-full bg-grey-2 rounded-borders q-pa-sm"):
+                        for d in uncertain:
+                            if d.index < 0 or d.index >= len(lines):
+                                continue
+                            content = lines[d.index][:100]
+                            ui.label(f"Line {d.index}: {content}").classes("text-caption font-mono")
                             if d.reason:
-                                ui.label(f"Note: {d.reason} ({d.confidence})").classes(
-                                    "text-caption text-grey-6"
-                                )
+                                ui.label(f"Note: {d.reason} ({d.confidence})").classes("text-caption text-grey-6 q-mb-sm")
 
             def apply_accepted() -> None:
+                # Extract selected items from the table
                 accepted: dict[int, str] = {}
-                rejected: dict[int, str] = {}
-                for d in removals + headings:
-                    cb = accept_checks.get(d.index)
-                    if cb is not None:
-                        if cb.value:
-                            accepted[d.index] = d.action
-                        else:
-                            rejected[d.index] = d.action
-                # Persist decisions
-                run_id = state.get("current_run_id")
-                if run_id is not None:
-                    try:
-                        update_run_decisions(run_id, accepted, rejected)
-                    except Exception as ex:
-                        safe_notify(f"Note: decisions could not be saved ({ex}).", type="warning")
+                if table_rows:
+                    for row in table.selected:
+                        accepted[row['line']] = row['action']
+
                 new_text = apply_llm_verdicts(original_text, accepted)
                 set_textarea_programmatically(new_text)
                 update_status(
@@ -387,14 +391,7 @@ def view():
                         pass
 
             def cancel() -> None:
-                run_id = state.get("current_run_id")
-                if run_id is not None:
-                    try:
-                        update_run_decisions(run_id, {}, {})
-                    except Exception:
-                        pass
                 state["pre_llm_text"] = None
-                state["current_run_id"] = None
                 dialog.close()
                 if smart_btn is not None:
                     try:
@@ -474,12 +471,9 @@ def view():
             except RuntimeError:
                 pass
 
-        # PDF extraction breaks every visual line into its own line, so enable
-        # paragraph reflow by default before the auto-cleanup runs.
-        if suffix == ".pdf":
-            reflow_cb = rule_checkboxes.get("reflow_paragraphs")
-            if reflow_cb is not None:
-                reflow_cb.value = True
+        # PDF extraction breaks every visual line into its own line. Reflow is
+        # left to the user (or the LLM) so a table of contents is not merged
+        # into a single paragraph before junk stripping runs.
 
         # Auto-run cleanup once
         do_reclean()
@@ -568,6 +562,76 @@ def view():
         except RuntimeError:
             pass
 
+    def list_saved_files() -> list[Path]:
+        if not BOOKS_DIR.exists():
+            return []
+        return sorted(BOOKS_DIR.glob("*.txt"), key=lambda p: p.name.lower())
+
+    def load_saved(name: str) -> None:
+        path = BOOKS_DIR / name
+        if not path.exists():
+            safe_notify(f"File not found: {name}", type="negative")
+            return
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError as ex:
+            safe_notify(f"Load failed: {ex}", type="negative")
+            return
+        state["raw_extraction"] = text
+        state["source_name"] = name
+        set_textarea_programmatically(text)
+        if view_toggle is not None:
+            try:
+                view_toggle.value = "cleaned"
+            except RuntimeError:
+                pass
+        if review_card is not None:
+            try:
+                review_card.visible = True
+            except RuntimeError:
+                pass
+        if action_row is not None:
+            try:
+                action_row.visible = True
+            except RuntimeError:
+                pass
+        update_status(f"Loaded {name} ({len(text):,} chars).", "positive")
+        safe_notify(f"Loaded {name}", type="positive")
+
+    def delete_saved(name: str) -> None:
+        path = BOOKS_DIR / name
+        try:
+            path.unlink(missing_ok=True)
+        except OSError as ex:
+            safe_notify(f"Delete failed: {ex}", type="negative")
+            return
+        safe_notify(f"Deleted {name}", type="positive")
+        refresh_saved_list()
+
+    def refresh_saved_list() -> None:
+        if saved_list is None:
+            return
+        try:
+            saved_list.clear()
+        except RuntimeError:
+            return
+        with saved_list:
+            files = list_saved_files()
+            if not files:
+                ui.label("No saved books yet.").classes("text-caption text-grey")
+                return
+            for f in files:
+                with ui.row().classes("items-center gap-2 w-full"):
+                    ui.label(f.name).classes("text-caption font-mono")
+                    ui.button(
+                        "Load", icon="open_in_new",
+                        on_click=lambda n=f.name: load_saved(n),
+                    ).props("flat size=sm")
+                    ui.button(
+                        "Delete", icon="delete",
+                        on_click=lambda n=f.name: delete_saved(n),
+                    ).props("flat size=sm color=negative")
+
     # ---- UI ----
     with container:
         ui.label("🧹 Import & Prepare Text").classes("text-h5 q-mb-md")
@@ -575,6 +639,13 @@ def view():
             "Turn any document into clean, TTS-ready prose. "
             "The cleaned text is saved to **books/** and appears in the New Project wizard."
         )
+
+        # --- Saved books card ---
+        with ui.card().classes("w-full q-mb-md"):
+            ui.label("Saved Books").classes("text-h6")
+            ui.markdown("_Reload or delete previously saved texts._")
+            saved_list = ui.column().classes("w-full gap-1")
+        refresh_saved_list()
 
         # --- Upload card ---
         with ui.card().classes("w-full q-mb-md"):
@@ -629,6 +700,9 @@ def view():
                 },
                 value="Generic",
             ).classes("w-full q-mb-sm")
+            doc_type_select.on_value_change(
+                lambda e: apply_document_presets(e.value)
+            )
             instructions_input = ui.textarea(
                 placeholder="Leave blank for default behavior.",
             ).props("rows=3 outlined").classes("w-full")

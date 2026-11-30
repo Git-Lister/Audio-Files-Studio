@@ -141,7 +141,16 @@ class ChapterDetector:
                 continue
 
             for pattern, base_confidence, pattern_type in self.STRUCTURED_PATTERNS:
-                match = re.match(pattern, line_stripped, re.IGNORECASE)
+                # `caps_title` and `standalone_number` must stay case-sensitive.
+                # With IGNORECASE, `caps_title` matches any capitalised word
+                # ("Rhizome") and `standalone_number` matches lowercase roman
+                # numerals ("ix"), turning ordinary text into chapter headers.
+                flags = (
+                    0
+                    if pattern_type in ("caps_title", "standalone_number")
+                    else re.IGNORECASE
+                )
+                match = re.match(pattern, line_stripped, flags)
                 if match:
                     confidence = base_confidence
 

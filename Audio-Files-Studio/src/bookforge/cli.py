@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import bookforge.utils.ssl_bypass  # noqa: F401  (must run before any network/TTS import)
+
 from pathlib import Path
 from typing import Dict, List, Optional
 
@@ -70,20 +72,10 @@ def _rebuild_audio_from_index(
 def process(
     input_file: Path,
     output_dir: Path,
-    voice_model: Optional[Path] = typer.Option(
-        None,
-        "--voice-model",
-        "-m",
-        help=(
-            "Path to Piper ONNX model file "
-            "(e.g. en_GB-southern_english_female-medium.onnx). "
-            "Required when --backend piper."
-        ),
-    ),
     backend: str = typer.Option(
         "xtts",
         "--backend",
-        help="TTS backend to use: 'xtts'",
+        help="TTS backend to use: 'xtts', 'f5', or 'styletts2'",
     ),
     speaker_wav: Optional[Path] = typer.Option(
         None,
@@ -234,7 +226,6 @@ def process(
                 "backend": backend,
                 "source_file": str(input_file.resolve()),
                 "preset": preset,
-                "voice_model": str(voice_model) if voice_model else None,
                 "speaker_wav": str(speaker_wav) if speaker_wav else None,
                 "chapter_strategy": chapter_strategy,
                 "chapter_min_confidence": chapter_min_confidence,

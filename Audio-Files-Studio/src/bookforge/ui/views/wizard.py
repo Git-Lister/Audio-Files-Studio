@@ -5,13 +5,15 @@ from __future__ import annotations
 
 import asyncio
 import re
+import logging
 from pathlib import Path
 
-from nicegui import ui
+from nicegui import app, ui
 
 from bookforge.config import PresetConfig
 from bookforge.ui import voice_library as lib
 from bookforge.ui.components import extract_upload_bytes, safe_notify, set_processor
+from bookforge.ui.recorder import record_audio_ui
 
 
 def sanitise_filename(name: str) -> str:
@@ -27,7 +29,7 @@ def view(on_switch_to_pipeline=None):
         "book_event": None,
         "voice_id": None,
         "speaker_wav": None,
-        "backend": "xtts",
+        "backend": app.storage.general.get("default_backend", "xtts"),
     }
 
     def check_collision() -> str | None:
@@ -80,6 +82,7 @@ def view(on_switch_to_pipeline=None):
         if voice:
             backend = voice.get("backend_type", "xtts")
             state["backend"] = backend # Ensure this is set
+            engine_select.value = backend  # Sync the engine dropdown to the voice
             badge = "[F5]" if backend == "f5" else "[XTTS]"
             ref_path = Path(lib.get_voice_dir(voice_id)) / "reference.wav"
             if ref_path.exists():
@@ -192,7 +195,29 @@ def view(on_switch_to_pipeline=None):
                 voice_select.value = ""  # Deselect dropdown
                 voice_status.set_text(f"Uploaded: {e.file.name}")
 
+            def handle_recorded(path: str):
+                state["speaker_wav"] = Path(path)
+                state["voice_id"] = None
+                voice_select.value = ""
+                voice_status.set_text("Recorded via Microphone")
+                safe_notify("Reference recorded via microphone.", type="positive")
+
             ui.upload(label="Or upload a custom reference WAV", on_upload=handle_voice_upload, auto_upload=True).classes("w-full")
+            record_audio_ui(handle_recorded)
+
+            engine_options = {
+                "xtts": "XTTS v2",
+                "f5": "F5-TTS",
+                "styletts2": "StyleTTS2",
+            }
+            engine_select = ui.select(
+                label="TTS Engine", options=engine_options, value=state["backend"]
+            ).classes("w-full q-mt-sm")
+
+            def on_engine_change(e):
+                state["backend"] = e.value
+
+            engine_select.on_value_change(on_engine_change)
 
         # --- Settings section ---
         with ui.card().classes("w-full q-mb-md"):

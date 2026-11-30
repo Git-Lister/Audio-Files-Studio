@@ -9,7 +9,10 @@ import os
 import re
 import subprocess
 import uuid
+import logging
 from pathlib import Path
+
+logger = logging.getLogger(__name__)
 
 from nicegui import ui
 
@@ -34,12 +37,14 @@ from bookforge.audio.editor import (
     delete_range,
     new_working_copy,
     normalize_loudness,
+    shift_pitch,
     snapshot,
     trim,
     trim_silence,
 )
 from bookforge.audio.peaks import TEMP_STUDIO_DIR, extract_peaks, get_metadata, get_duration
 from bookforge.ui.components import safe_notify
+from bookforge.ui.recorder import record_audio_ui
 
 AUDIO_EDITS_DIR = Path("audio_edits")
 
@@ -437,10 +442,61 @@ def view():
         except Exception as e:
             print(f"Failed to push peaks to JS: {e}")
 
-    async def handle_upload(e) -> None:
-        """Receive upload, extract peaks and metadata, set up working copy."""
+    def _load_source(filepath: Path, display_name: str) -> None:
+        """Load an audio file into the studio: metadata, working copy, peaks."""
+        meta = get_metadata(filepath)
+
+        from bookforge.audio.editor import new_session_dir
+        session_dir = new_session_dir()
+        state["session_dir"] = session_dir
+
+        working = new_working_copy(filepath, session_dir=session_dir)
+
+        if not working.exists():
+            safe_notify(f"Working file was not created: {working}", type="negative")
+            return
+
         try:
-            # Save uploaded file
+            filepath.unlink(missing_ok=True)
+        except Exception as e:
+            logger.warning("Temp cleanup failed for %s: %s", filepath, e)
+
+        peaks = extract_peaks(working)
+
+        state["source_path"] = filepath.resolve()
+        state["source_url"] = _audio_url(filepath.resolve())
+        state["working_path"] = working
+        state["working_url"] = _audio_url(working)
+        state["duration"] = meta["duration"]
+        state["peaks"] = peaks
+        state["selection_start"] = 0.0
+        state["selection_end"] = 0.0
+        state["has_selection"] = False
+        state["undo_stack"] = []
+        state["redo_stack"] = []
+        state["session_dir"] = str(session_dir)
+
+        if metadata_label:
+            metadata_label.set_text(
+                f"{display_name} · {meta['duration']:.2f}s · "
+                f"{meta['sample_rate']} Hz · {meta['channels']} ch · "
+                f"{meta['size_mb']:.1f} MB"
+            )
+        if clear_btn:
+            try:
+                clear_btn.visible = True
+            except RuntimeError:
+                pass
+
+        set_audio_source(working)
+        push_peaks_to_js()
+        update_ui_state()
+
+        safe_notify(f"Loaded: {display_name}", type="positive")
+
+    async def handle_upload(e) -> None:
+        """Receive upload, save to temp, then hand off to the shared loader."""
+        try:
             suffix = Path(e.file.name).suffix.lower()
             temp_name = f"upload_{uuid.uuid4().hex[:8]}{suffix}"
             temp_path = TEMP_STUDIO_DIR / temp_name
@@ -449,64 +505,20 @@ def view():
             with open(temp_path, "wb") as f:
                 f.write(content)
 
-            # Get metadata
-            meta = get_metadata(temp_path)
-
-            # Create session dir first, then working copy inside it
-            from bookforge.audio.editor import new_session_dir
-            session_dir = new_session_dir()
-            state["session_dir"] = session_dir
-
-            working = new_working_copy(temp_path, session_dir=session_dir)
-            print(f"[AudioStudio] Working copy created: {working} exists={working.exists()}")
-
-            # Fail loudly if the working file wasn't created
-            if not working.exists():
-                safe_notify(
-                    f"Working file was not created: {working}",
-                    type="negative",
-                )
-                return
-            print(f"[AudioStudio] handle_upload confirmed working file exists: {working}")
-
-            # Extract peaks
-            peaks = extract_peaks(working)
-
-            # Update state - store resolved paths
-            state["source_path"] = temp_path.resolve()
-            state["source_url"] = _audio_url(temp_path.resolve())
-            state["working_path"] = working
-            state["working_url"] = _audio_url(working)
-            state["duration"] = meta["duration"]
-            state["peaks"] = peaks
-            state["selection_start"] = 0.0
-            state["selection_end"] = 0.0
-            state["has_selection"] = False
-            state["undo_stack"] = []
-            state["redo_stack"] = []
-            state["session_dir"] = str(session_dir)
-
-            # Update UI
-            if metadata_label:
-                metadata_label.set_text(
-                    f"{Path(e.file.name).name} · {meta['duration']:.2f}s · "
-                    f"{meta['sample_rate']} Hz · {meta['channels']} ch · "
-                    f"{meta['size_mb']:.1f} MB"
-                )
-            if clear_btn:
-                try:
-                    clear_btn.visible = True
-                except RuntimeError:
-                    pass
-
-            set_audio_source(working)
-            push_peaks_to_js()
-            update_ui_state()
-
-            safe_notify(f"Loaded: {Path(e.file.name).name}", type="positive")
-
+            _load_source(temp_path, Path(e.file.name).name)
         except Exception as ex:
             safe_notify(f"Upload failed: {ex}", type="negative")
+
+    def handle_recorded(path: str) -> None:
+        """Load a microphone recording into the studio."""
+        filepath = Path(path)
+        if not filepath.exists():
+            safe_notify("Recorded file was not saved.", type="negative")
+            return
+        try:
+            _load_source(filepath, "Microphone Recording")
+        except Exception as ex:
+            safe_notify(f"Recording load failed: {ex}", type="negative")
 
     def do_trim() -> None:
         """Trim working file to current selection."""
@@ -804,16 +816,16 @@ def view():
             if p and p.exists():
                 try:
                     p.unlink()
-                except Exception:
-                    pass
+                except Exception as e:
+                    logger.warning("Audio Studio cleanup failed: %s", e)
 
         # Clean up session dir
         if state["session_dir"] and Path(state["session_dir"]).exists():
             try:
                 import shutil
                 shutil.rmtree(state["session_dir"])
-            except Exception:
-                pass
+            except Exception as e:
+                logger.warning("Audio Studio cleanup failed: %s", e)
 
         # Reset state
         state["source_path"] = None
@@ -861,6 +873,8 @@ def view():
                 on_upload=handle_upload,
                 auto_upload=True,
             ).classes("w-full")
+
+            record_audio_ui(handle_recorded)
 
             metadata_label = ui.label("No file loaded").classes("text-caption text-grey")
 
@@ -912,6 +926,18 @@ def view():
                 ui.button("Trim Silence", icon="content_cut", on_click=do_trim_silence).props("flat color=secondary size=sm")
                 ui.button("Fade In", icon="input", on_click=lambda: do_fade("in")).props("flat color=secondary size=sm")
                 ui.button("Fade Out", icon="output", on_click=lambda: do_fade("out")).props("flat color=secondary size=sm")
+            with ui.row().classes("q-my-sm items-center gap-2"):
+                ui.label("Pitch (Semitones)").classes("text-caption")
+                pitch_slider = ui.slider(min=-12, max=12, step=1, value=0).props("label-always").classes("w-40")
+
+                def apply_pitch():
+                    value = float(pitch_slider.value)
+                    do_polish_op("Pitch", lambda p: shift_pitch(p, value))
+                    pitch_slider.value = 0
+
+                ui.button(
+                    "Apply Pitch", icon="trending_up", on_click=apply_pitch
+                ).props("flat color=secondary size=sm")
 
         # ---- Export card ----
         with ui.card().classes("w-full q-mb-md"):

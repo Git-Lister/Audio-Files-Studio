@@ -157,7 +157,7 @@ def trim(working: Path, start: float, end: float) -> None:
     except FileNotFoundError as e:
         raise RuntimeError(f"ffmpeg not found: {e}") from e
 
-    tmp.rename(working)
+    tmp.replace(working)
 
 
 def delete_range(working: Path, start: float, end: float) -> None:
@@ -312,7 +312,7 @@ def normalize_loudness(working: Path) -> None:
     except subprocess.CalledProcessError as e:
         stderr = e.stderr.decode(errors="ignore") if e.stderr else "(no stderr)"
         raise RuntimeError(f"ffmpeg normalize failed: {stderr[-500:]}")
-    tmp.rename(working)
+    tmp.replace(working)
 
 
 def trim_silence(working: Path) -> None:
@@ -330,7 +330,7 @@ def trim_silence(working: Path) -> None:
     except subprocess.CalledProcessError as e:
         stderr = e.stderr.decode(errors="ignore") if e.stderr else "(no stderr)"
         raise RuntimeError(f"ffmpeg trim_silence failed: {stderr[-500:]}")
-    tmp.rename(working)
+    tmp.replace(working)
 
 
 def apply_fade(working: Path, direction: str, duration: float = 1.0) -> None:
@@ -352,4 +352,31 @@ def apply_fade(working: Path, direction: str, duration: float = 1.0) -> None:
     except subprocess.CalledProcessError as e:
         stderr = e.stderr.decode(errors="ignore") if e.stderr else "(no stderr)"
         raise RuntimeError(f"ffmpeg fade failed: {stderr[-500:]}")
-    tmp.rename(working)
+    tmp.replace(working)
+
+
+def shift_pitch(working: Path, semitones: float) -> None:
+    """Shift pitch by ``semitones`` (positive = up) without changing tempo.
+
+    Uses FFmpeg's ``rubberband`` filter with ``formant=1`` so the vocal tract
+    length is preserved, avoiding the "chipmunk" effect. A no-op when
+    ``semitones`` is 0.
+    """
+    if semitones == 0:
+        return
+
+    ratio = 2 ** (semitones / 12.0)
+    tmp = working.parent / f"{working.stem}.pitch.wav"
+    cmd = [
+        "ffmpeg", "-y", "-i", str(working),
+        "-af", f"rubberband=pitch={ratio:.6f}:formant=1",
+        "-c:a", "pcm_s16le", str(tmp),
+    ]
+    try:
+        subprocess.run(cmd, check=True, capture_output=True)
+    except subprocess.CalledProcessError as e:
+        stderr = e.stderr.decode(errors="ignore") if e.stderr else "(no stderr)"
+        raise RuntimeError(f"ffmpeg pitch shift failed: {stderr[-500:]}") from e
+    # `replace` (not `rename`) so the overwrite works on Windows too, where
+    # os.rename raises FileExistsError if the destination already exists.
+    tmp.replace(working)

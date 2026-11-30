@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "bookforge"
 version = "0.1.0"
-description = "Audio-Files Studio: local, GPU-accelerated audiobook creation with XTTS v2 and Piper TTS"
+description = "Audio-Files Studio: local, GPU-accelerated audiobook creation with XTTS v2, F5-TTS, and StyleTTS2"
 readme = "README.md"
 requires-python = ">=3.10"
 license = {text = "MIT"}
@@ -21,11 +21,6 @@ dependencies = [
 
 
 [project.optional-dependencies]
-piper = [
-    "piper-tts>=1.2.0",
-    "onnxruntime>=1.18.0",
-    "pathvalidate>=3.0.0",
-]
 xtts = [
     "TTS>=0.22.0",
     "torch<2.6",

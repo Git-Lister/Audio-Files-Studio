@@ -7,6 +7,7 @@ import asyncio
 import json
 import struct
 import uuid
+import logging
 import wave
 from datetime import datetime, timezone
 from pathlib import Path
@@ -17,6 +18,7 @@ from nicegui import app, ui
 from bookforge.audio.concat import concat_wavs
 from bookforge.ui import voice_library as lib
 from bookforge.ui.components import safe_notify
+from bookforge.ui.recorder import record_audio_ui
 from bookforge.voice_profile import VoiceProfile
 
 # ---- Inject radar JavaScript globally (shared=True) ----
@@ -503,6 +505,19 @@ def view(switch_to_gallery_callback=None):
         update_ref_ui()
         safe_notify(f"Reference '{e.file.name}' uploaded.", type="positive")
 
+    def handle_recorded(path: str):
+        nonlocal uploaded_ref_path
+        ref_path = Path(path)
+        if not ref_path.exists():
+            safe_notify("Recorded file was not saved.", type="negative")
+            return
+        uploaded_refs.append(ref_path)
+        # If not combined, the first recorded file is the active reference.
+        if uploaded_ref_path is None or len(uploaded_refs) == 1:
+            uploaded_ref_path = uploaded_refs[0]
+        update_ref_ui()
+        safe_notify("Reference recorded via microphone.", type="positive")
+
     def update_ref_ui():
         """Refresh the Reference WAV status label and combine/clear button visibility."""
         n = len(uploaded_refs)
@@ -717,6 +732,7 @@ def view(switch_to_gallery_callback=None):
 
         # Clear the edit flag so the next visit starts fresh
         app.storage.general["edit_voice_id"] = None
+        app.storage.general["voice_box_dirty"] = True
         navigate_back()
 
     def navigate_back():
@@ -854,6 +870,7 @@ def view(switch_to_gallery_callback=None):
                     on_upload=handle_upload,
                     multiple=True,
                 ).classes("w-full")
+                record_audio_ui(handle_recorded)
                 ref_status = ui.label("No reference uploaded").classes("text-caption text-grey")
                 with ui.row().classes("gap-2"):
                     combine_ref_btn = ui.button(

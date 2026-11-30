@@ -24,6 +24,7 @@ class Chunk:
             "id": self.id,
             "chapter_index": self.chapter_index,
             "relative_index": self.relative_index,
+            "text": self.text,
             "estimated_seconds": self.estimated_seconds,
             "file": f"chunk_{self.id:05d}.wav",
         }

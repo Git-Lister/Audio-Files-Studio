@@ -79,10 +79,12 @@ class IncrementalProcessor:
         normalize: bool = False,
         target_lufs: float = -16.0,
         skip_failed: bool = False,
+        refine_backend: TTSBackend | None = None,
     ):
         self.input_file = input_file
         self.output_dir = output_dir
         self.backend = backend
+        self.refine_backend = refine_backend
         self.backend_name = "unknown"
         self.preset = preset
         self.chapter_strategy = chapter_strategy
@@ -123,32 +125,85 @@ class IncrementalProcessor:
         self.chunks_index_file = output_dir / "chunks_index.json"
 
         self._chunk_metadata: list[dict] = []
+        self._reopened_from_index = False
 
-        # Only trust chunks_index.json if there is also a progress file,
-        # meaning this is a genuine resume. Otherwise, archive it: the
-        # stale index belongs to a prior run that was either finished or
-        # abandoned, and appending to it would corrupt this run's counts.
-        is_resume = self.progress_file.exists()
-
-        if self.chunks_index_file.exists() and not is_resume:
-            import time as _time
-            archive = self.chunks_index_file.parent / f"{self.chunks_index_file.stem}.{int(_time.time())}.bak"
-            try:
-                self.chunks_index_file.rename(archive)
-                self.logger.info(
-                    f"Archived stale chunk index to {archive.name}"
-                )
-            except OSError as e:
-                self.logger.warning(
-                    f"Could not archive stale chunk index: {e}"
-                )
-
-        if self.chunks_index_file.exists() and is_resume:
+        # Always load the chunk index if it exists. A completed project has
+        # no progress file, but its chunk index is still the authoritative
+        # map of chunk id -> text/file, which is needed to refine
+        # (re-synthesise) individual chunks without re-parsing the book.
+        if self.chunks_index_file.exists():
             try:
                 with self.chunks_index_file.open("r") as f:
                     self._chunk_metadata = json.load(f)
             except (json.JSONDecodeError, OSError):
                 self._chunk_metadata = []
+
+        # Re-opening a completed project: no progress file, but meta.json and
+        # a chunk index exist. Reconstruct chapter state from the index so the
+        # pipeline sees a complete-but-re-openable book.
+        meta_file = output_dir / "meta.json"
+        if (
+            not self.progress_file.exists()
+            and self._chunk_metadata
+            and meta_file.exists()
+        ):
+            self.chapter_progress = self._rebuild_chapter_progress_from_index()
+            self._reopened_from_index = bool(self.chapter_progress)
+            if self._reopened_from_index:
+                self.logger.info(
+                    f"Re-opened completed project from chunk index "
+                    f"({len(self.chapter_progress)} chapters, "
+                    f"{len(self._chunk_metadata)} chunks)"
+                )
+
+    def _rebuild_chapter_progress_from_index(self) -> list[ChapterProgress]:
+        """Reconstruct chapter state from chunks_index.json.
+
+        Used when a completed project (meta.json present, no progress file) is
+        re-opened for refinement. Chunk text comes from the index; a chapter is
+        considered rendered when its chapter WAV exists.
+        """
+        by_chapter: dict[int, list[dict]] = {}
+        for meta in self._chunk_metadata:
+            chapter_idx = meta.get("chapter_index")
+            if chapter_idx is None:
+                continue
+            by_chapter.setdefault(int(chapter_idx), []).append(meta)
+
+        if not by_chapter:
+            return []
+
+        chapters: list[ChapterProgress] = []
+        for chapter_idx in range(max(by_chapter) + 1):
+            metas = sorted(
+                by_chapter.get(chapter_idx, []),
+                key=lambda m: m.get("relative_index", 0),
+            )
+            chunks = [
+                Chunk(
+                    id=int(m["id"]),
+                    chapter_index=chapter_idx,
+                    relative_index=int(m.get("relative_index", 0)),
+                    text=m.get("text", ""),
+                    estimated_seconds=float(
+                        m.get("actual_duration") or m.get("estimated_seconds") or 0.0
+                    ),
+                )
+                for m in metas
+                if "id" in m
+            ]
+            chapter_wav = self.project.chapters_dir / f"chapter_{chapter_idx + 1:02d}.wav"
+            chapters.append(
+                ChapterProgress(
+                    chapter_index=chapter_idx,
+                    cleaned_text="",
+                    chunks=chunks,
+                    processed_chunks=len(chunks),
+                    chapter_audio_created=chapter_wav.exists(),
+                    error_message=None,
+                )
+            )
+        return chapters
 
     # ---- Public API ----
     def abort(self):
@@ -161,6 +216,11 @@ class IncrementalProcessor:
 
     def prepare_text(self) -> None:
         if self.book_text is not None:
+            return
+        if self._reopened_from_index:
+            # A completed project was rebuilt from its chunk index; re-parsing
+            # the book here would discard that reconstructed state.
+            self.logger.info("Re-opened from chunk index; skipping text re-parse.")
             return
         self.logger.info("Preparing text...")
         self.book_text = load_txt(
@@ -179,7 +239,7 @@ class IncrementalProcessor:
         if self.stop_requested:
             self.logger.info("Stop requested, skipping")
             raise AbortException("Processing aborted")
-        if self.book_text is None:
+        if self.book_text is None and not self._reopened_from_index:
             raise ValueError("Must call prepare_text() first")
 
         for cp in self.chapter_progress:
@@ -200,8 +260,13 @@ class IncrementalProcessor:
         self._save_progress()
         self.logger.info("Failed chapters reset for retry.")
 
-    def re_synthesize_chunk(self, chunk_id: int) -> None:
-        """Re‑synthesize a single chunk by its ID, using the current backend and config."""
+    def re_synthesize_chunk(self, chunk_id: int, backend: TTSBackend | None = None) -> None:
+        """Re‑synthesize a single chunk by its ID.
+
+        Uses ``backend`` when provided, else the configured refine backend,
+        else the processor's draft backend.
+        """
+        synth_backend = backend or self.refine_backend or self.backend
         chunk_meta = None
         for meta in self._chunk_metadata:
             if meta.get("id") == chunk_id:
@@ -241,7 +306,7 @@ class IncrementalProcessor:
             wav_path.unlink()
 
         # Re‑synthesize with context (optional)
-        self.backend.synthesize_chunk(chunk_obj, self.config, wav_path)
+        synth_backend.synthesize_chunk(chunk_obj, self.config, wav_path)
 
         # Update metadata with actual duration
         duration = self._get_audio_duration(wav_path)
@@ -249,13 +314,61 @@ class IncrementalProcessor:
             if meta.get("id") == chunk_id:
                 meta["actual_duration"] = duration
 
-        # Reset chapter error and mark as incomplete for re-concatenation
+        # Reset chapter error and mark as incomplete for re-concatenation.
+        # processed_chunks must be reset as well: otherwise _process_chapter
+        # skips every chunk (processed_chunks > idx) and never re-concatenates
+        # the chapter. Chunks whose WAV already exists are reused by the skip
+        # branch, so only this chunk is actually re-synthesised.
         if cp.error_message:
             cp.error_message = None
+        cp.processed_chunks = 0
         cp.chapter_audio_created = False
+
+        # Chapter and book audio now contain stale audio for this chunk.
+        # Remove them so the next processing loop / finalize regenerates them.
+        stale_paths = [
+            self.project.chapters_dir / f"chapter_{chapter_idx + 1:02d}.wav",
+            self.output_dir / "book.wav",
+        ]
+        for stale in stale_paths:
+            try:
+                stale.unlink(missing_ok=True)
+            except OSError as e:
+                self.logger.warning(f"Could not remove stale audio {stale}: {e}")
 
         self._save_progress()
         self.logger.info(f"Re‑synthesized chunk {chunk_id}")
+
+    def refine_chunk_and_rebuild(
+        self,
+        chunk_id: int,
+        refine_backend: TTSBackend,
+    ) -> None:
+        """Re-synthesise one chunk with ``refine_backend`` and rebuild its audio chain.
+
+        Rebuilds the owning chapter, then the book WAV when the book is
+        complete (an in-progress book has no book WAV to rebuild yet).
+        """
+        self.re_synthesize_chunk(chunk_id, backend=refine_backend)
+
+        chapter_idx = None
+        for meta in self._chunk_metadata:
+            if meta.get("id") == chunk_id:
+                chapter_idx = meta.get("chapter_index")
+                break
+        if chapter_idx is None or chapter_idx >= len(self.chapter_progress):
+            raise ValueError(f"Chapter index for chunk {chunk_id} not found.")
+
+        self._process_chapter(self.chapter_progress[chapter_idx])
+        self._save_progress()
+
+        if self.is_complete():
+            self.finalize_book()
+        else:
+            self.logger.info(
+                f"Chunk {chunk_id} refined; book is not complete yet, "
+                f"skipping book WAV rebuild."
+            )
 
     def finalize_book(self) -> None:
         if not self.is_complete():
@@ -282,6 +395,18 @@ class IncrementalProcessor:
         else:
             chunk_dicts = [chunk.to_dict() for chunk in self.all_chunks]
 
+        # Re-opened projects have no BookText; preserve chapter titles from the
+        # existing meta.json instead of overwriting them with an empty list.
+        existing_titles: list = []
+        if self.book_text is None:
+            meta_path = self.output_dir / "meta.json"
+            try:
+                if meta_path.exists():
+                    with meta_path.open("r") as f:
+                        existing_titles = json.load(f).get("chapter_titles", []) or []
+            except (json.JSONDecodeError, OSError) as e:
+                self.logger.warning(f"Could not preserve chapter titles: {e}")
+
         self.project.save_index(chunk_dicts)
         self.project.save_meta(
             {
@@ -292,13 +417,14 @@ class IncrementalProcessor:
                 "chapter_min_confidence": self.chapter_min_confidence,
                 "normalize": self.normalize,
                 "target_lufs": self.target_lufs,
-                "chapter_titles": self.book_text.chapter_titles if self.book_text else [],
+                "chapter_titles": (
+                    self.book_text.chapter_titles if self.book_text else existing_titles
+                ),
                 "version": "1.2.0",
                 "processing_completed": datetime.now(timezone.utc).isoformat(),
                 "backend_params": self.backend_params,
                 # New: preserve voice reference for later lookup
                 "speaker_wav": str(self.speaker_wav) if self.speaker_wav else None,
-                "voice_model": str(self.voice_model) if self.voice_model else None,
                 "voice": self.voice.to_dict(),
             }
         )
@@ -307,13 +433,17 @@ class IncrementalProcessor:
         self.logger.info("Finalization complete")
 
     def is_complete(self) -> bool:
-        if self.book_text is None:
+        if not self.chapter_progress:
+            return False
+        # Re-opened completed projects have no BookText (no re-parse), but are
+        # complete if every chapter WAV is present.
+        if self.book_text is None and not self._reopened_from_index:
             return False
         return all(cp.chapter_audio_created for cp in self.chapter_progress)
 
     # ---- Progress helpers ----
     def get_progress(self) -> ProcessingProgress:
-        if not self.book_text or not self.chapter_progress:
+        if not self.chapter_progress:
             return ProcessingProgress(
                 stage="preparing_text",
                 current_chapter=0,
@@ -596,7 +726,14 @@ class IncrementalProcessor:
     def _append_chunk_metadata(self, chunk: Chunk) -> None:
         data = chunk.to_dict()
         data["actual_duration"] = chunk.estimated_seconds  # we updated it
-        self._chunk_metadata.append(data)
+        # Upsert by chunk id: forcing a chapter rebuild re-walks chunks that
+        # are already indexed, and duplicate entries would corrupt the index.
+        for i, existing in enumerate(self._chunk_metadata):
+            if existing.get("id") == chunk.id:
+                self._chunk_metadata[i] = data
+                break
+        else:
+            self._chunk_metadata.append(data)
         with self.chunks_index_file.open("w") as f:
             json.dump(self._chunk_metadata, f, indent=2)
 
@@ -605,7 +742,6 @@ class IncrementalProcessor:
             "input_file": str(self.input_file),
             "output_dir": str(self.output_dir),
             "backend_name": self.backend_name,
-            "voice_model": str(self.voice_model) if self.voice_model else None,
             "speaker_wav": str(self.speaker_wav) if self.speaker_wav else None,
             "preset": self.preset,
             "chapter_strategy": self.chapter_strategy,

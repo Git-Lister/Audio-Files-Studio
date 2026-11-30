@@ -11,55 +11,38 @@ p = inflect.engine()
 
 def clean_text(text: str) -> str:
     """
-    Clean and normalize text for TTS processing.
+    Normalise text for TTS processing without deleting content.
 
     Handles:
     - OCR artifacts (weird spacing, broken words)
-    - Excessive whitespace
-    - Page numbers and headers/footers
-    - Special characters
+    - Excessive horizontal whitespace
+    - Quote and punctuation normalisation
     - Number expansion
     - Abbreviation expansion
+
+    Deletions (page numbers, running headers, citations) belong to the
+    import-time cleanup rules in bookforge.text_extract.cleanup.
     """
-    # Remove page numbers (standalone numbers on lines)
-    text = re.sub(r"^\s*\d+\s*$", "", text, flags=re.MULTILINE)
+    # Repair words broken across lines by layout ("hy- phen" -> "hyphen")
+    text = re.sub(r"(\w)-\s+(\w)", r"\1\2", text)
 
-    # Remove common OCR artifacts
-    text = text.replace("- ", "")  # Hyphenated line breaks
-    text = re.sub(r"(\w)-\s+(\w)", r"\1\2", text)  # "hy- phen" → "hyphen"
-
-    # Fix broken spacing from OCR (e.g., "T h e" → "The")
+    # Fix broken spacing from OCR (e.g., "T h e" -> "The")
     text = re.sub(r"\b([A-Z])\s+([a-z])\s+([a-z])\b", r"\1\2\3", text)
 
-    # Remove headers/footers (repeated text patterns)
-    lines = text.split("\n")
-    line_counts = {}
-    for line in lines:
-        stripped = line.strip()
-        if len(stripped) > 10:
-            line_counts[stripped] = line_counts.get(stripped, 0) + 1
-    repeated = {line for line, count in line_counts.items() if count > 3}
-    lines = [line for line in lines if line.strip() not in repeated]
-    text = "\n".join(lines)
-
-    # Normalise whitespace
-    text = re.sub(r"\s+", " ", text)
+    # Normalise horizontal whitespace only; keep paragraph breaks intact.
+    text = re.sub(r"[ \t]+", " ", text)
     text = re.sub(r"\n\s*\n\s*\n+", "\n\n", text)
 
     # Fix common punctuation issues
     text = re.sub(r"\s+([.,;:!?])", r"\1", text)  # Remove space before punctuation
     text = re.sub(r"([.,;:!?])([A-Za-z])", r"\1 \2", text)  # Add space after punctuation
 
-    # Remove citation markers that sound bad when read aloud
-    text = re.sub(r"\[\d+\]", "", text)
-    text = re.sub(r"\(see [^)]+\)", "", text)
-
-    # Clean up quotes
-    text = text.replace('"', '"').replace('"', '"')
-    text = text.replace(""", "'").replace(""", "'")
+    # Normalise smart quotes to straight quotes.
+    text = text.replace("\u201c", '"').replace("\u201d", '"')
+    text = text.replace("\u2018", "'").replace("\u2019", "'")
 
     # ---- New big wins ----
-    # 1. Expand numbers (e.g., "42" → "forty-two")
+    # 1. Expand numbers (e.g., "42" -> "forty-two")
     def replace_number(match):
         num = match.group(0)
         try:
@@ -91,8 +74,10 @@ def clean_text(text: str) -> str:
         text = re.sub(pattern, replacement, text)
 
     # 3. Handle ellipsis (… or ...) – replace with three periods with a space after
-    text = re.sub(r"…", "...", text)
-    text = re.sub(r"\.\.\.", "... ", text)
+    text = text.replace("\u2026", "...")
+    # Only insert a space when the ellipsis is followed by a non-space,
+    # non-dot character, so existing spacing is never doubled.
+    text = re.sub(r"\.\.\.(?=[^\s.])", "... ", text)
 
     # 4. Ensure sentence boundaries have a space after them
     text = re.sub(r"([.!?])([A-Z])", r"\1 \2", text)

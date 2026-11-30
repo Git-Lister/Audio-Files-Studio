@@ -3,11 +3,16 @@
 
 from __future__ import annotations
 
+import bookforge.utils.ssl_bypass  # noqa: F401  (must run before any network/TTS import)
+
 import asyncio
 import json
 import os
+import subprocess
+import uuid
 from pathlib import Path
 
+from fastapi import Request, Response
 from nicegui import app, ui
 
 from bookforge.ui import state
@@ -34,6 +39,36 @@ os.environ["TRANSFORMERS_VERBOSITY"] = "error"
 
 # Serve temp/studio directory for audio files
 app.add_static_files("/temp", Path("temp"))
+
+
+@app.post("/api/record")
+async def api_record(request: Request):
+    """Receive a browser-recorded audio blob and convert it to 24 kHz mono WAV."""
+    body = await request.body()
+    if not body:
+        return Response(status_code=400, content="Empty recording body.")
+
+    temp_dir = Path("temp")
+    temp_dir.mkdir(exist_ok=True)
+    temp_rec = Path(f"temp/rec_{uuid.uuid4().hex[:8]}.webm")
+    temp_rec.write_bytes(body)
+    wav_path = temp_rec.with_suffix(".wav")
+
+    try:
+        subprocess.run(
+            [
+                "ffmpeg", "-y", "-i", str(temp_rec),
+                "-ar", "24000", "-ac", "1", str(wav_path),
+            ],
+            check=True,
+            capture_output=True,
+        )
+        return {"path": str(wav_path)}
+    except (subprocess.CalledProcessError, FileNotFoundError) as ex:
+        return Response(status_code=500, content=f"ffmpeg conversion failed: {ex}")
+    finally:
+        temp_rec.unlink(missing_ok=True)
+
 
 @ui.page("/")
 async def main_page():
@@ -112,7 +147,7 @@ async def main_page():
         project_badge = ui.label("").classes("text-caption text-gold q-ml-auto")
 
     # ---- Sidebar (dynamic background) ----
-    drawer = ui.left_drawer().classes("bg-blue-grey-1")
+    drawer = ui.left_drawer(value=True).classes("bg-blue-grey-1")
     if dark_mode:
         drawer.classes(remove="bg-blue-grey-1", add="bg-grey-9")
     with drawer:
@@ -246,16 +281,43 @@ async def main_page():
         from bookforge.tts.factory import get_backend
         from bookforge.voice_profile import VoiceProfile
 
-        progress_file = Path("out") / project_name / "processing_progress.json"
-        if not progress_file.exists():
-            safe_notify("No progress data.", type="negative")
-            return
-        try:
-            with progress_file.open("r") as f:
-                data = json.load(f)
-        except OSError as e:
-            safe_notify(f"Failed to read progress: {e}", type="negative")
-            return
+        project_dir = Path("out") / project_name
+        progress_file = project_dir / "processing_progress.json"
+        meta_file = project_dir / "meta.json"
+
+        has_progress = progress_file.exists()
+        if has_progress:
+            try:
+                with progress_file.open("r") as f:
+                    data = json.load(f)
+            except (OSError, json.JSONDecodeError) as e:
+                safe_notify(f"Failed to read progress: {e}", type="negative")
+                return
+        else:
+            # Re-opening a completed project: no progress file, but meta.json
+            # plus chunks_index.json are enough to rebuild the pipeline state.
+            if not meta_file.exists():
+                safe_notify("No progress data.", type="negative")
+                return
+            try:
+                with meta_file.open("r") as f:
+                    meta = json.load(f)
+            except (OSError, json.JSONDecodeError) as e:
+                safe_notify(f"Failed to read project metadata: {e}", type="negative")
+                return
+            data = {
+                "input_file": meta.get("source_file") or "",
+                "preset": meta.get("preset", "calm_longform"),
+                "chapter_strategy": meta.get("chapter_strategy", "auto"),
+                "chapter_min_confidence": meta.get("chapter_min_confidence", 0.5),
+                "normalize": meta.get("normalize", False),
+                "target_lufs": meta.get("target_lufs", -16.0),
+                "skip_failed": meta.get("skip_failed", False),
+                "backend_name": meta.get("backend", "unknown"),
+                "speaker_wav": meta.get("speaker_wav"),
+                "voice": meta.get("voice"),
+                "backend_params": meta.get("backend_params"),
+            }
 
         backend_type = data.get("backend_name", "unknown")
         if backend_type == "unknown":
@@ -284,7 +346,7 @@ async def main_page():
 
         proc = IncrementalProcessor(
             input_file=Path(data["input_file"]),
-            output_dir=Path("out") / project_name,
+            output_dir=project_dir,
             backend=tts_backend,
             voice=voice,
             preset=data.get("preset", "calm_longform"),
@@ -295,15 +357,26 @@ async def main_page():
             skip_failed=data.get("skip_failed", False),
         )
         proc.backend_name = backend_type
-        await asyncio.to_thread(proc.prepare_text)
-        loaded = await asyncio.to_thread(proc.load_progress)
-        if not loaded:
-            safe_notify("No progress could be loaded.", type="warning")
+
+        if has_progress:
+            await asyncio.to_thread(proc.prepare_text)
+            loaded = await asyncio.to_thread(proc.load_progress)
+            if not loaded:
+                safe_notify("No progress could be loaded.", type="warning")
+                return
+        elif not getattr(proc, "_reopened_from_index", False):
+            safe_notify(
+                "Project has no rebuildable chunk index.", type="warning"
+            )
             return
+
         state.set_processor(proc)
         app.storage.general["project_active"] = True
         update_progress_from_processor(proc)
-        safe_notify(f"Resumed '{project_name}'", type="positive")
+        if has_progress:
+            safe_notify(f"Resumed '{project_name}'", type="positive")
+        else:
+            safe_notify(f"Re-opened '{project_name}'", type="positive")
         navigate_pipeline("synthesize")
 
     # ---- Store resume callback ----

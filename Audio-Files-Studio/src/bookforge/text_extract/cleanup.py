@@ -118,6 +118,8 @@ def _expand_abbreviations(text: str) -> str:
 # ---------- Tier 2 -- Structural ----------
 
 def _strip_footnote_markers(text: str) -> str:
+    # Parenthetical cross-references that read poorly ("(see Fig. 3)")
+    text = re.sub(r"\(see [^)]+\)", "", text)
     # Bracketed numeric citations (kept from original)
     text = re.sub(r"\[\s*\d+(?:\s*[,-]\s*\d+)*\s*\]", "", text)
     # Lowercase letter immediately followed by 1-2 digits, then whitespace/punct
@@ -154,6 +156,169 @@ def _reflow_paragraphs(text: str) -> str:
         if lines:
             result.append(" ".join(lines))
     return "\n\n".join(result)
+
+
+# ---------- Front-matter junk blocks ----------
+#
+# These rules delete *named* junk blocks only. They never cut the document
+# from the start, so a title page, author line, Foreword or Preface survives.
+
+_ISBN_PREFIX_RE = re.compile(r"^\s*isbn(?:[-\s]?1[03])?\b", re.IGNORECASE)
+_ISBN_BARE_RE = re.compile(
+    r"^\s*(?=(?:\D*\d){10,13}\D*$)"
+    r"(?:97[89][-\s]?)?\d{1,5}[-\s]?\d{1,7}[-\s]?\d{1,7}[-\s]?[\dX]\s*$",
+    re.IGNORECASE,
+)
+
+_COPYRIGHT_RE = re.compile(
+    r"^\s*(?:copyright\b|©|\(c\)\s*\d|all\s+rights\s+reserved\b)",
+    re.IGNORECASE,
+)
+
+_TOC_HEADING_RE = re.compile(r"^\s*(?:table\s+of\s+)?contents\s*$", re.IGNORECASE)
+
+# A ToC row ends in a page number, usually after dot leaders or a column gap.
+_TOC_DOT_LEADER_RE = re.compile(r"\.{2,}\s*\d{1,4}\s*$")
+_TOC_COLUMN_RE = re.compile(r"\S\s{2,}\d{1,4}\s*$")
+_TOC_PAGE_ONLY_RE = re.compile(r"^\s*\d{1,4}\s*$")
+_TOC_TRAILING_NUMBER_RE = re.compile(r"\s\d{1,4}\s*$")
+
+# A bare chapter heading such as "Chapter 1" must not be mistaken for a ToC row.
+_BARE_HEADING_RE = re.compile(
+    r"^\s*(?:chapter|part|section|appendix)\s+(?:[ivxlcdm]+|\d+|[a-z]+)\s*$",
+    re.IGNORECASE,
+)
+
+# Content headings that make junk deletion unsafe.
+_PROTECTED_HEADING_RE = re.compile(
+    r"^\s*(?:foreword|preface|introduction)\b", re.IGNORECASE
+)
+
+
+def _looks_like_toc_entry(line: str) -> bool:
+    """Return True when a line looks like a table-of-contents row."""
+    stripped = line.strip()
+    if not stripped:
+        return False
+    if _BARE_HEADING_RE.match(stripped):
+        return False
+    if _TOC_DOT_LEADER_RE.search(stripped):
+        return True
+    if _TOC_COLUMN_RE.search(stripped):
+        return True
+    if _TOC_PAGE_ONLY_RE.match(stripped):
+        return True
+    # "Title 5" with a single space: accept only when the line has no
+    # sentence punctuation, so real prose is never consumed.
+    if _TOC_TRAILING_NUMBER_RE.search(stripped) and not re.search(
+        r"[.!?;:]", stripped
+    ):
+        return True
+    return False
+
+
+def _is_heading_like(line: str) -> bool:
+    """Return True for a line that must never be swallowed by a junk block."""
+    stripped = line.strip()
+    if not stripped:
+        return False
+    if stripped.startswith("#"):
+        return True
+    return bool(
+        _BARE_HEADING_RE.match(stripped)
+        or _TOC_HEADING_RE.match(stripped)
+        or _PROTECTED_HEADING_RE.match(stripped)
+        or _COPYRIGHT_RE.match(stripped)
+    )
+
+
+def _strip_isbn_block(text: str) -> str:
+    """Remove ISBN lines and the short block that follows them."""
+    lines = text.split("\n")
+    out: list[str] = []
+    i = 0
+    while i < len(lines):
+        if _ISBN_PREFIX_RE.match(lines[i]) or _ISBN_BARE_RE.match(lines[i]):
+            # Drop the ISBN line plus up to three continuation lines, stopping
+            # at a blank line or at anything that looks like a heading.
+            i += 1
+            removed = 0
+            while (
+                i < len(lines)
+                and removed < 3
+                and lines[i].strip()
+                and not _is_heading_like(lines[i])
+            ):
+                i += 1
+                removed += 1
+            continue
+        out.append(lines[i])
+        i += 1
+    return "\n".join(out)
+
+
+def _strip_copyright_block(text: str) -> str:
+    """Remove a copyright paragraph (up to the next blank line)."""
+    lines = text.split("\n")
+    out: list[str] = []
+    i = 0
+    while i < len(lines):
+        if _COPYRIGHT_RE.match(lines[i]):
+            # Skip the copyright line and the rest of its paragraph, but never
+            # swallow a following heading.
+            i += 1
+            while i < len(lines) and lines[i].strip() and not _is_heading_like(lines[i]):
+                i += 1
+            continue
+        out.append(lines[i])
+        i += 1
+    return "\n".join(out)
+
+
+def _strip_toc_block(text: str) -> str:
+    """Remove a table-of-contents block, heading included."""
+    lines = text.split("\n")
+    out: list[str] = []
+    i = 0
+    while i < len(lines):
+        if not _TOC_HEADING_RE.match(lines[i]):
+            out.append(lines[i])
+            i += 1
+            continue
+        # Consume the heading and every following ToC row. Stop at a double
+        # blank line or the first line that is not a ToC entry (typically the
+        # real "Chapter 1" heading).
+        i += 1
+        while i < len(lines):
+            line = lines[i]
+            if not line.strip():
+                if i + 1 < len(lines) and not lines[i + 1].strip():
+                    i += 2
+                    break
+                i += 1
+                continue
+            if _looks_like_toc_entry(line):
+                i += 1
+                continue
+            break
+    return "\n".join(out)
+
+
+def _strip_junk_blocks(text: str) -> str:
+    """Strip ISBN, copyright and table-of-contents blocks.
+
+    The rule is deliberately block-scoped: it never deletes the title page,
+    author line, Foreword, Preface or Introduction. If any of those content
+    headings is present, deletion is aborted entirely so a mis-detected block
+    can never remove content.
+    """
+    for line in text.split("\n"):
+        if _PROTECTED_HEADING_RE.match(line) and not _looks_like_toc_entry(line):
+            return text
+    text = _strip_isbn_block(text)
+    text = _strip_copyright_block(text)
+    text = _strip_toc_block(text)
+    return text
 
 
 def _detect_and_mark_chapters(text: str) -> str:
@@ -257,6 +422,10 @@ ALL_RULES: list[CleanupRule] = [
                 "Remove bracketed citations and superscript numbers. "
                 "Off by default: can mis-fire on tokens like 'R1049' or 'B12'.",
                 _strip_footnote_markers, False, 1),
+    CleanupRule("strip_junk_blocks", "Strip front-matter junk",
+                "Remove ISBN, copyright and table-of-contents blocks only. "
+                "Never deletes the title page, author, Foreword or Preface.",
+                _strip_junk_blocks, True, 1),
     # Tier 2 (structural)
     CleanupRule("strip_journal_metadata", "Remove journal metadata",
                 "Strip academic paper submission metadata (Received/Revised/Accepted/Published online). "
@@ -270,8 +439,10 @@ ALL_RULES: list[CleanupRule] = [
                 "Off by default: preserves references for those who want them.",
                 _strip_references_section, False, 2),
     CleanupRule("detect_and_mark_chapters", "Detect and mark chapters",
-                "Insert # headers at detected chapter boundaries.",
-                _detect_and_mark_chapters, True, 2),
+                "Insert # headers at detected chapter boundaries. Off by "
+                "default: regex detection mis-reads ToC rows and roman "
+                "numeral page numbers; leave structure to the LLM.",
+                _detect_and_mark_chapters, False, 2),
     CleanupRule("deduplicate_running_headers", "Remove repeated short lines",
                 "Remove lines that repeat 5+ times across the document (running headers). "
                 "Turn off for scripts or poetry with intentional refrains.",
@@ -294,6 +465,9 @@ PHASES: list[tuple[str, list[str]]] = [
         "strip_trailing_ws",
         "normalize_dashes",
         "normalize_quotes",
+    ]),
+    ("strip_junk_blocks", [
+        "strip_junk_blocks",
     ]),
     ("strip_lines", [
         "remove_page_numbers",

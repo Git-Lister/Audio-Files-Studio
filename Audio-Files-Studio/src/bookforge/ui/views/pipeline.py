@@ -5,10 +5,10 @@ from __future__ import annotations
 
 import asyncio
 import json
-import subprocess
 
 from nicegui import ui
 
+from bookforge.audio.export import export_book
 from bookforge.incremental_processor import AbortException
 from bookforge.ui.components import (
     get_processor,
@@ -291,6 +291,13 @@ class PipelineState:
                                             cid
                                         ),
                                     ).props("flat color=secondary size=sm")
+                                    ui.button(
+                                        "Refine (StyleTTS2)",
+                                        icon="auto_awesome",
+                                        on_click=lambda cid=chunk["id"]: self.refine_chunk(
+                                            cid
+                                        ),
+                                    ).props("flat color=primary size=sm")
 
                         def on_expand_change(e, idx=chapter_idx):
                             if e.value:
@@ -392,12 +399,57 @@ class PipelineState:
         if proc is None:
             return
         try:
-            await asyncio.to_thread(proc.re_synthesize_chunk, chunk_id)
+            await asyncio.to_thread(
+                proc.refine_chunk_and_rebuild, chunk_id, proc.backend
+            )
             safe_notify(f"Chunk {chunk_id} re‑synthesized.", type="positive")
             update_progress_from_processor(proc)
+            self._last_chapter_signature = ()
             self.rebuild_chapter_list()
         except Exception as e:
             safe_notify(f"Re‑synthesis failed: {e}", type="negative")
+
+    async def refine_chunk(self, chunk_id: int):
+        """Re-synthesise one chunk with StyleTTS2, then rebuild chapter/book audio."""
+        proc = get_processor()
+        if proc is None:
+            return
+        try:
+            from bookforge.tts.factory import get_backend
+            from bookforge.voice_profile import VoiceProfile
+
+            refine_backend = getattr(proc, "refine_backend", None)
+            if refine_backend is None:
+                voice = getattr(proc, "voice", None)
+                reference = getattr(voice, "reference_wav", None) if voice else None
+                if reference is None:
+                    safe_notify(
+                        "Cannot refine: this project has no reference WAV.",
+                        type="negative",
+                    )
+                    return
+                profile = VoiceProfile(
+                    backend_type="styletts2",
+                    reference_wav=reference,
+                    language=getattr(voice, "language", "en"),
+                    rate=getattr(voice, "rate", 1.0),
+                )
+                safe_notify(
+                    f"Preparing StyleTTS2 for chunk {chunk_id}...", type="info"
+                )
+                refine_backend = await asyncio.to_thread(get_backend, profile)
+                proc.refine_backend = refine_backend
+
+            safe_notify(f"Refining chunk {chunk_id} with StyleTTS2...", type="info")
+            await asyncio.to_thread(
+                proc.refine_chunk_and_rebuild, chunk_id, refine_backend
+            )
+            safe_notify(f"Chunk {chunk_id} refined with StyleTTS2.", type="positive")
+            update_progress_from_processor(proc)
+            self._last_chapter_signature = ()
+            self.rebuild_chapter_list()
+        except Exception as e:
+            safe_notify(f"Refine failed: {e}", type="negative")
 
     # ---- Finalize ----
     def render_finalize(self):
@@ -447,116 +499,12 @@ class PipelineState:
         with meta_path.open("r") as f:
             meta = json.load(f)
         chapter_titles = meta.get("chapter_titles", [])
-        if not chapter_titles:
-            chapter_titles = [f"Chapter {i + 1}" for i in range(len(chapter_titles))]
-        chapters_dir = proc.output_dir / "chapters"
-        chapter_files = sorted(chapters_dir.glob("chapter_*.wav"))
-        if not chapter_files:
-            safe_notify("No chapter files found.", type="negative")
-            return
-        times = [0.0]
-        for cf in chapter_files[:-1]:
-            try:
-                result = await asyncio.to_thread(
-                    subprocess.run,
-                    [
-                        "ffprobe",
-                        "-v",
-                        "error",
-                        "-show_entries",
-                        "format=duration",
-                        "-of",
-                        "default=noprint_wrappers=1:nokey=1",
-                        str(cf),
-                    ],
-                    capture_output=True,
-                    text=True,
-                    check=True,
-                )
-                duration = float(result.stdout.strip())
-                times.append(times[-1] + duration)
-            except Exception:
-                times.append(times[-1] + 60.0)
-
-        # Get total duration from book.wav for the final chapter's END
-        try:
-            total_result = await asyncio.to_thread(
-                subprocess.run,
-                [
-                    "ffprobe",
-                    "-v",
-                    "error",
-                    "-show_entries",
-                    "format=duration",
-                    "-of",
-                    "default=noprint_wrappers=1:nokey=1",
-                    str(book_wav),
-                ],
-                capture_output=True,
-                text=True,
-                check=True,
-            )
-            total_duration = float(total_result.stdout.strip())
-        except Exception:
-            # Fall back to last computed time + 60s buffer
-            total_duration = times[-1] + 60.0
-
-        chapter_file = proc.output_dir / "chapters.txt"
-        with chapter_file.open("w", encoding="utf-8") as f:
-            f.write(";FFMETADATA1\n")
-            for i, title in enumerate(chapter_titles):
-                start_ms = int(times[i] * 1000)
-                if i + 1 < len(times):
-                    end_ms = int(times[i + 1] * 1000)
-                else:
-                    end_ms = int(total_duration * 1000)
-
-                # Clamp the end time to prevent FFmpeg crashing if it exceeds the WAV duration
-                if i + 1 == len(chapter_titles):
-                    end_ms = min(end_ms, int(total_duration * 1000))
-
-                f.write("[CHAPTER]\n")
-                f.write("TIMEBASE=1/1000\n")
-                f.write(f"START={start_ms}\n")
-                f.write(f"END={end_ms}\n")
-                f.write(f"title={title}\n")
-                f.write("\n")
         m4b_path = proc.output_dir / "book.m4b"
         try:
             await asyncio.to_thread(
-                subprocess.run,
-                [
-                    "ffmpeg",
-                    "-i",
-                    str(book_wav),
-                    "-f",
-                    "ffmetadata",
-                    "-i",
-                    str(chapter_file),
-                    "-map",
-                    "0:a",
-                    "-map_metadata",
-                    "1",
-                    "-map_chapters",
-                    "1",
-                    "-c:a",
-                    "aac",
-                    "-b:a",
-                    "128k",
-                    "-shortest",  # <--- Add this
-                    str(m4b_path),
-                    "-y",
-                ],
-                check=True,
-                capture_output=True,
+                export_book, book_wav, m4b_path, "m4b", chapter_titles
             )
             safe_notify(f"M4B exported: {m4b_path.name}", type="positive")
-        except subprocess.CalledProcessError as e:
-            stderr_text = e.stderr.decode(errors="ignore") if e.stderr else "(no stderr)"
-            safe_notify(
-                f"M4B export failed (exit {e.returncode}): {stderr_text[-500:]}",
-                type="negative",
-            )
         except Exception as e:
             safe_notify(f"M4B export failed: {e}", type="negative")
 

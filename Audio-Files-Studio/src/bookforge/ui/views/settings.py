@@ -84,11 +84,15 @@ def view(on_dark_toggle=None):
         with ui.row().classes("items-center gap-2 q-mt-md"):
             ui.label("Default TTS backend").classes("text-caption")
             backend_select = ui.select(
-                options=["xtts", "piper"],
+                options=["xtts", "f5", "styletts2"],
                 value=state.get_state("default_backend", "xtts"),
             ).classes("w-48")
             with backend_select:
-                ui.tooltip("XTTS offers high-quality voice cloning and uses the GPU. Piper is faster and runs on CPU but produces more robotic output.")
+                ui.tooltip(
+                    "Default text-to-speech engine. XTTS v2: high-quality voice "
+                    "cloning (GPU). F5-TTS: fast, non-autoregressive. "
+                    "StyleTTS2: lightweight and fast."
+                )
             backend_select.on_value_change(lambda e: state.set_state("default_backend", e.value))
 
         asyncio.create_task(refresh_preset_list())

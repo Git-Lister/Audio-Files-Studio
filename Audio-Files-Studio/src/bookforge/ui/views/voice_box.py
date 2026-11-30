@@ -7,7 +7,7 @@ import asyncio
 from datetime import datetime, timezone
 from pathlib import Path
 
-from nicegui import ui
+from nicegui import ui, app
 
 from bookforge.ui import voice_library as lib
 from bookforge.ui.components import safe_notify
@@ -32,6 +32,7 @@ def view(switch_to_vocalizer_callback=None):
         grid = ui.column().classes("w-full items-stretch gap-4")
 
         def refresh():
+            _dirty = app.storage.general.pop("voice_box_dirty", False)
             grid.clear()
             with grid:
                 voices = lib.list_voices(system=None)
