@@ -55,9 +55,6 @@ RUN pip install \
 # Pin transformers
 RUN pip install "transformers==4.42.4"
 
-# Install Coqui TTS (for XTTS)
-RUN pip install "TTS"
-
 # Build llama-cpp-python from source with AVX2 + CUDA flags (preserved from your previous Dockerfile)
 RUN CMAKE_ARGS="-DGGML_NATIVE=off \
     -DGGML_AVX=on \
@@ -70,8 +67,7 @@ RUN CMAKE_ARGS="-DGGML_NATIVE=off \
 
 # Verify the stack before copying app code
 RUN python -c "import torch; print(torch.__version__)" && \
-    python -c "import transformers; print(transformers.__version__)" && \
-    python -c "from TTS.api import TTS; print('Coqui import OK')"
+    python -c "import transformers; print(transformers.__version__)"
 
 # Install core app requirements
 COPY requirements.txt /app/requirements.txt
@@ -83,8 +79,6 @@ RUN pip install -r /app/requirements.txt
 RUN pip install --no-cache-dir styletts2 \
     && pip install --no-cache-dir "accelerate>=0.33.0" \
     && pip install --no-cache-dir "f5-tts>=0.1.0" \
-    # Force older pyarrow, datasets, and numpy to maintain compatibility with torch/XTTS
-    && pip install --no-cache-dir "pyarrow<16.0.0" "datasets<2.19.0" "numpy==1.26.4" \
     && pip install --no-cache-dir phonemizer \
     && pip install --no-cache-dir git+https://github.com/resemble-ai/Resemblyzer.git \
     && pip install --no-cache-dir git+https://github.com/myshell-ai/OpenVoice.git --no-deps
@@ -93,11 +87,7 @@ COPY . /app
 
 RUN pip install -e .
 
-# Accept Coqui license automatically
-ENV COQUI_TOS_AGREED=1
-
 # Persistent model cache
-ENV TTS_HOME=/models
 RUN mkdir -p /models
 
 EXPOSE 8501

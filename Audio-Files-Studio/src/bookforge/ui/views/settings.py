@@ -84,14 +84,13 @@ def view(on_dark_toggle=None):
         with ui.row().classes("items-center gap-2 q-mt-md"):
             ui.label("Default TTS backend").classes("text-caption")
             backend_select = ui.select(
-                options=["xtts", "f5", "styletts2"],
-                value=state.get_state("default_backend", "xtts"),
+                options=["f5", "styletts2"],
+                value=state.get_state("default_backend", "f5"),
             ).classes("w-48")
             with backend_select:
                 ui.tooltip(
-                    "Default text-to-speech engine. XTTS v2: high-quality voice "
-                    "cloning (GPU). F5-TTS: fast, non-autoregressive. "
-                    "StyleTTS2: lightweight and fast."
+                    "Default text-to-speech engine. F5-TTS: fast, "
+                    "non-autoregressive. StyleTTS2: lightweight and fast."
                 )
             backend_select.on_value_change(lambda e: state.set_state("default_backend", e.value))
 

@@ -29,7 +29,7 @@ def view(on_switch_to_pipeline=None):
         "book_event": None,
         "voice_id": None,
         "speaker_wav": None,
-        "backend": app.storage.general.get("default_backend", "xtts"),
+        "backend": app.storage.general.get("default_backend", "f5"),
     }
 
     def check_collision() -> str | None:
@@ -80,10 +80,10 @@ def view(on_switch_to_pipeline=None):
 
         voice = lib.get_voice(voice_id)
         if voice:
-            backend = voice.get("backend_type", "xtts")
+            backend = voice.get("backend_type", "f5")
             state["backend"] = backend # Ensure this is set
             engine_select.value = backend  # Sync the engine dropdown to the voice
-            badge = "[F5]" if backend == "f5" else "[XTTS]"
+            badge = "[F5]" if backend == "f5" else "[StyleTTS2]"
             ref_path = Path(lib.get_voice_dir(voice_id)) / "reference.wav"
             if ref_path.exists():
                 state["speaker_wav"] = ref_path
@@ -106,7 +106,7 @@ def view(on_switch_to_pipeline=None):
             safe_notify("Please select or upload a book.", type="negative")
             return
 
-        if state["backend"] == "xtts" and state["speaker_wav"] is None:
+        if state["backend"] in ("f5", "styletts2") and state["speaker_wav"] is None:
             safe_notify("Please select a voice from the gallery or upload a reference.", type="negative")
             return
 
@@ -206,7 +206,6 @@ def view(on_switch_to_pipeline=None):
             record_audio_ui(handle_recorded)
 
             engine_options = {
-                "xtts": "XTTS v2",
                 "f5": "F5-TTS",
                 "styletts2": "StyleTTS2",
             }

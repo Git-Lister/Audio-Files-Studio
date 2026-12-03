@@ -53,11 +53,11 @@ def view(switch_to_vocalizer_callback=None):
                             with ui.row().classes("items-center justify-between w-full"):
                                 with ui.row().classes("items-center gap-2"):
                                     ui.label(voice["name"]).classes("text-h6")
-                                    backend = voice.get("backend_type", "xtts")
+                                    backend = voice.get("backend_type", "f5")
                                     if backend == "f5":
                                         ui.label("F5").classes("text-caption bg-green-2 text-green-8 q-px-sm rounded-borders")
                                     else:
-                                        ui.label("XTTS").classes("text-caption bg-purple-2 text-purple-8 q-px-sm rounded-borders")
+                                        ui.label("StyleTTS2").classes("text-caption bg-purple-2 text-purple-8 q-px-sm rounded-borders")
                                 if voice["is_system"]:
                                     ui.label("built‑in").classes("text-caption text-grey")
                             if voice.get("tags"):

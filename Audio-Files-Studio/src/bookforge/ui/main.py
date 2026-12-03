@@ -322,7 +322,7 @@ async def main_page():
         backend_type = data.get("backend_name", "unknown")
         if backend_type == "unknown":
             if data.get("speaker_wav"):
-                backend_type = "xtts"
+                backend_type = "f5"
             else:
                 safe_notify("Cannot detect backend.", type="warning")
                 return

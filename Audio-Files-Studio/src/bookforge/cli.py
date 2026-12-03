@@ -73,14 +73,14 @@ def process(
     input_file: Path,
     output_dir: Path,
     backend: str = typer.Option(
-        "xtts",
+        "f5",
         "--backend",
-        help="TTS backend to use: 'xtts', 'f5', or 'styletts2'",
+        help="TTS backend to use: 'f5' or 'styletts2'",
     ),
     speaker_wav: Optional[Path] = typer.Option(
         None,
         "--speaker-wav",
-        help="Optional reference WAV for XTTS voice cloning",
+        help="Optional reference WAV for voice cloning",
     ),
     preset: str = "calm_longform",
     skip_first_chunks: int = typer.Option(
@@ -352,7 +352,7 @@ def review(
         estimated_seconds=original_chunk.estimated_seconds,
     )
 
-    backend_type = str(meta.get("backend", "xtts"))
+    backend_type = str(meta.get("backend", "f5"))
     speaker_wav = Path(meta["speaker_wav"]) if meta.get("speaker_wav") else None
 
     typer.echo(f"Instantiating {backend_type} backend for re-synthesis...")

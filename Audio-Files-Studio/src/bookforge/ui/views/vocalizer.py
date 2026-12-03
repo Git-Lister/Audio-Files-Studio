@@ -343,7 +343,7 @@ def view(switch_to_gallery_callback=None):
     ui.on("radar_drag", _handle_radar_drag_event)
 
     # ---- State ----
-    state = {"engine": "xtts"}
+    state = {"engine": "f5"}
     voice_id = None
     uploaded_ref_path: Optional[Path] = None
     uploaded_refs: list[Path] = []
@@ -382,7 +382,7 @@ def view(switch_to_gallery_callback=None):
         profile = VoiceProfile.from_dict(voice)
 
         # Sync the engine dropdown to the voice's saved backend type.
-        backend = voice.get("backend_type", "xtts")
+        backend = voice.get("backend_type", "f5")
         if engine_select is not None:
             try:
                 engine_select.value = backend
@@ -460,7 +460,7 @@ def view(switch_to_gallery_callback=None):
             for s in [temp_slider, length_slider, repeat_slider, top_p_slider, top_k_slider]:
                 if s is not None: s.disable()
         else:
-            engine_status.set_text("XTTS v2: Zero-shot cloning. Higher quality, slower generation.")
+            engine_status.set_text("Advanced Sampling sliders are enabled.")
             engine_status.classes(remove="text-positive", add="text-grey")
             for s in [temp_slider, length_slider, repeat_slider, top_p_slider, top_k_slider]:
                 if s is not None: s.enable()
@@ -772,15 +772,14 @@ def view(switch_to_gallery_callback=None):
                 ui.label("TTS Engine").classes("text-subtitle2")
                 engine_select = ui.select(
                     options={
-                        "xtts": "XTTS v2 (Legacy)",
                         "f5": "F5-TTS (Speed & Stability)",
                         "styletts2": "StyleTTS2 (Artistry & Prosody)",
                     },
-                    value="xtts",
+                    value="f5",
                     on_change=lambda e: _update_engine_ui(e.value),
                 ).classes("w-full q-mb-sm")
 
-                engine_status = ui.label("XTTS v2: Zero-shot cloning. Higher quality, slower generation.").classes("text-caption text-grey q-mb-md")
+                engine_status = ui.label("F5-TTS: Fast, non-autoregressive generation. Ignores Advanced Sampling sliders.").classes("text-caption text-grey q-mb-md")
 
                 ui.label("Voice Character (Radar)").classes("text-h6 text-bold")
                 ui.markdown("_These sliders control the overall personality of the voice._")

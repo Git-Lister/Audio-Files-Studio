@@ -125,22 +125,6 @@ def _read_code(path: Path) -> str:
         return ""
 
 
-def check_apad_present() -> None:
-    """apad=pad_dur=0.5 must appear in xtts.py."""
-    path = Path("src/bookforge/tts/xtts.py")
-    if not path.exists():
-        record(FAIL, "apad padding", f"{path} not found")
-        return
-    code = _read_code(path)
-    if "apad=pad_dur" in code:
-        match = re.search(r"apad=pad_dur=[\d.]+", code)
-        record(PASS, "apad padding present",
-               f"found: {match.group(0) if match else '?'}")
-    else:
-        record(FAIL, "apad padding present",
-               "no 'apad=pad_dur' in xtts.py")
-
-
 def check_preflight_stale_chunks() -> None:
     """Pre-flight check for stale chapter progress must exist."""
     path = Path("src/bookforge/incremental_processor.py")
@@ -267,7 +251,6 @@ def main() -> int:
     check_chapter_detector_skips_author()
 
     print("--- Audio pipeline ---")
-    check_apad_present()
     check_preflight_stale_chunks()
 
     print("--- Resume flow ---")

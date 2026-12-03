@@ -193,7 +193,7 @@ class PipelineState:
                 "size=15px color=secondary"
             )
             proc = get_processor()
-            backend_name = getattr(proc, "voice", None) and getattr(proc.voice, "backend_type", "xtts") or "xtts"
+            backend_name = getattr(proc, "voice", None) and getattr(proc.voice, "backend_type", "f5") or "f5"
             ui.label(f"Engine: {backend_name.upper()}").classes("text-caption text-grey q-mb-sm")
 
             self.chapter_list = ui.column().classes("w-full q-mt-md")

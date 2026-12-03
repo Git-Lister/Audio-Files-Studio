@@ -79,7 +79,7 @@ def init_db():
     """)
     # Idempotent migrations for the VoiceProfile refactor (Piper deprecated).
     for stmt in (
-        "ALTER TABLE voices ADD COLUMN backend_type TEXT DEFAULT 'xtts'",
+        "ALTER TABLE voices ADD COLUMN backend_type TEXT DEFAULT 'f5'",
         "ALTER TABLE voices ADD COLUMN accent TEXT",
     ):
         try:
@@ -87,6 +87,9 @@ def init_db():
         except sqlite3.OperationalError:
             # Column already exists on an existing DB; ignore.
             pass
+    # Migrate legacy XTTS voices to F5 (XTTS is deprecated). Safe whether the
+    # table was just created (no rows match) or already populated.
+    c.execute("UPDATE voices SET backend_type = 'f5' WHERE backend_type = 'xtts'")
     c.execute("CREATE INDEX IF NOT EXISTS idx_voices_name ON voices(name)")
     c.execute("CREATE INDEX IF NOT EXISTS idx_voices_tags ON voices(tags)")
     c.execute("CREATE INDEX IF NOT EXISTS idx_projects_name ON projects(name)")
@@ -130,7 +133,7 @@ def add_voice(data: Dict[str, Any]) -> str:
             data.get("name", "Unnamed Voice"),
             data.get("description", ""),
             data.get("reference_wav_path"),
-            data.get("backend_type", "xtts"),
+            data.get("backend_type", "f5"),
             data.get("accent"),
             data.get("temperature", 0.667),
             data.get("length_penalty", 1.0),

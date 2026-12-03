@@ -9,7 +9,6 @@ python-dotenv>=1.0.0
 nicegui>=1.4.0
 transformers>=4.42.4
 torch>=2.0.0
-TTS>=0.22.0
 pyyaml>=6.0
 inflect
 ffmpeg
@@ -20,3 +19,4 @@ beautifulsoup4>=4.12
 llama-cpp-python>=0.3.0
 f5-tts>=0.1.0
 pydub>=0.25.1
+soundfile

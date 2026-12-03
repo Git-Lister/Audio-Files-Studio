@@ -205,6 +205,31 @@ class IncrementalProcessor:
             )
         return chapters
 
+    def _chunks_from_index(self, chapter_idx: int) -> list[Chunk]:
+        """Reconstruct a chapter's chunks from chunks_index.json (authoritative IDs)."""
+        metas = sorted(
+            [
+                m
+                for m in self._chunk_metadata
+                if m.get("chapter_index") is not None
+                and int(m["chapter_index"]) == chapter_idx
+            ],
+            key=lambda m: int(m.get("relative_index", 0)),
+        )
+        return [
+            Chunk(
+                id=int(m["id"]),
+                chapter_index=chapter_idx,
+                relative_index=int(m.get("relative_index", 0)),
+                text=m.get("text", ""),
+                estimated_seconds=float(
+                    m.get("actual_duration") or m.get("estimated_seconds") or 0.0
+                ),
+            )
+            for m in metas
+            if "id" in m
+        ]
+
     # ---- Public API ----
     def abort(self):
         self.stop_requested = True
@@ -536,7 +561,7 @@ class IncrementalProcessor:
             self.voice = VoiceProfile.from_dict(data["voice"])
         else:
             legacy = dict(data.get("backend_params") or {})
-            legacy["backend_type"] = data.get("backend_name") or "xtts"
+            legacy["backend_type"] = data.get("backend_name") or "f5"
             if data.get("speaker_wav"):
                 legacy["speaker_wav"] = data["speaker_wav"]
             self.voice = VoiceProfile.from_dict(legacy)
@@ -547,6 +572,15 @@ class IncrementalProcessor:
         if self.book_text is None:
             self.prepare_text()
 
+        # Load the chunk index FIRST so resumed chapters reuse the exact chunk
+        # IDs from the authoritative index instead of guessing a starting ID.
+        if self.chunks_index_file.exists():
+            try:
+                with self.chunks_index_file.open("r") as f:
+                    self._chunk_metadata = json.load(f)
+            except (json.JSONDecodeError, OSError):
+                self._chunk_metadata = []
+
         saved_cp = data.get("chapter_progress", [])
         for i, cp in enumerate(self.chapter_progress):
             if i < len(saved_cp):
@@ -554,19 +588,17 @@ class IncrementalProcessor:
                 cp.chapter_audio_created = saved_cp[i].get("chapter_audio_created", False)
                 cp.error_message = saved_cp[i].get("error_message", None)
                 if not cp.chunks and cp.cleaned_text:
-                    starting_id = saved_cp[i].get("chunks_count", 0)
-                    cp.chunks = chunk_chapter(
-                        cp.cleaned_text,
-                        self.config,
-                        cp.chapter_index,
-                        starting_chunk_id=starting_id,
-                    )
-        if self.chunks_index_file.exists():
-            try:
-                with self.chunks_index_file.open("r") as f:
-                    self._chunk_metadata = json.load(f)
-            except:
-                self._chunk_metadata = []
+                    cp.chunks = self._chunks_from_index(cp.chapter_index)
+                    if not cp.chunks:
+                        # Legacy project without a chunk index for this chapter:
+                        # fall back to re-chunking textually.
+                        starting_id = saved_cp[i].get("chunks_count", 0)
+                        cp.chunks = chunk_chapter(
+                            cp.cleaned_text,
+                            self.config,
+                            cp.chapter_index,
+                            starting_chunk_id=starting_id,
+                        )
         self.logger.info("Resumed progress from previous session")
         return True
 
@@ -610,6 +642,12 @@ class IncrementalProcessor:
 
         for idx, chunk in enumerate(cp.chunks):
             if cp.processed_chunks > idx:
+                # Chunk was already processed in a previous session. Include its
+                # WAV in the concat list so a mid-chapter resume doesn't drop the
+                # beginning of the chapter.
+                out_wav = self.project.chunks_dir / f"chunk_{chunk.id:05d}.wav"
+                if out_wav.exists():
+                    chunk_wav_files.append(out_wav)
                 continue
             if self.stop_requested:
                 self.logger.warning(f"Aborting during chapter {chapter_idx + 1} chunk {chunk.id}")
@@ -675,6 +713,11 @@ class IncrementalProcessor:
 
         if chunk_wav_files and not cp.chapter_audio_created and cp.error_message is None:
             chapter_wav = self.project.chapters_dir / f"chapter_{chapter_idx + 1:02d}.wav"
+            if len(chunk_wav_files) != len(cp.chunks):
+                self.logger.error(
+                    f"Chapter {chapter_idx} missing chunks in concat list. "
+                    f"Expected {len(cp.chunks)}, got {len(chunk_wav_files)}"
+                )
             concat_wavs(chunk_wav_files, chapter_wav)
             cp.chapter_audio_created = True
             self.logger.info(f"Chapter {chapter_idx + 1} complete")
