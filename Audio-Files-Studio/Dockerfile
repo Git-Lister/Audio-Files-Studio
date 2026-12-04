@@ -55,7 +55,7 @@ RUN pip install \
 # Pin transformers
 RUN pip install "transformers==4.42.4"
 
-# Build llama-cpp-python from source with AVX2 + CUDA flags (preserved from your previous Dockerfile)
+# Build llama-cpp-python from source with AVX2 + CUDA flags
 RUN CMAKE_ARGS="-DGGML_NATIVE=off \
     -DGGML_AVX=on \
     -DGGML_AVX2=on \
@@ -79,6 +79,8 @@ RUN pip install -r /app/requirements.txt
 RUN pip install --no-cache-dir styletts2 \
     && pip install --no-cache-dir "accelerate>=0.33.0" \
     && pip install --no-cache-dir "f5-tts>=0.1.0" \
+    # CRITICAL FIX: Force older pyarrow/datasets/numpy to stop pip from upgrading to NumPy 2.0
+    && pip install --no-cache-dir "pyarrow<16.0.0" "datasets<2.19.0" "numpy==1.26.4" \
     && pip install --no-cache-dir phonemizer \
     && pip install --no-cache-dir git+https://github.com/resemble-ai/Resemblyzer.git \
     && pip install --no-cache-dir git+https://github.com/myshell-ai/OpenVoice.git --no-deps
@@ -93,4 +95,4 @@ RUN mkdir -p /models
 EXPOSE 8501
 
 # Ensure CMD is the very last instruction
-CMD ["python", "src/bookforge/ui/main.py"] 
+CMD ["python", "src/bookforge/ui/main.py"]

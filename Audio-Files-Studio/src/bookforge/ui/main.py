@@ -389,7 +389,7 @@ async def main_page():
     ui.markdown("Audio‑Files Studio · MIT License · running locally")
 
 
-if __name__ in {"__main__", "__mp_main__"}:
+if __name__ == "__main__":
     ui.run(
         host="0.0.0.0",
         port=8501,

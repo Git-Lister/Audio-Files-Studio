@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import importlib.util
+
 from .engine import LLMEngine, get_engine
 from .executor import Executor
 from .reports import (
@@ -14,12 +16,13 @@ from .schemas import LineDecision, ExecutorResult
 
 
 def is_available() -> bool:
-    """Return True if the LLM stack can be imported and used."""
-    try:
-        import llama_cpp  # noqa: F401
-        return True
-    except ImportError:
-        return False
+    """Return True if the llama-cpp-python package is installed.
+
+    Uses ``importlib.util.find_spec`` so the parent process never executes
+    ``llama_cpp/__init__.py``: importing a CUDA-enabled build can claim the
+    CUDA context before PyTorch/F5-TTS gets a chance to initialise it.
+    """
+    return importlib.util.find_spec("llama_cpp") is not None
 
 
 __all__ = [
