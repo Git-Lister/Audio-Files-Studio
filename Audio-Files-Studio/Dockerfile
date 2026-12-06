@@ -95,4 +95,4 @@ RUN mkdir -p /models
 EXPOSE 8501
 
 # Ensure CMD is the very last instruction
-CMD ["python", "src/bookforge/ui/main.py"]
+CMD ["python", "src/bookforge/ui/main.py"]CD a
