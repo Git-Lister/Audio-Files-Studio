@@ -12,6 +12,39 @@ from .exceptions import CudaDeviceAssertError
 logger = logging.getLogger("bookforge.tts.styletts2")
 
 
+def _enable_legacy_torch_load() -> None:
+    """Allow StyleTTS2's legacy pickled checkpoints to load on torch >= 2.6.
+
+    torch 2.6 flipped ``torch.load`` to ``weights_only=True`` by default, which
+    rejects the plain pickled objects inside the StyleTTS2 checkpoints
+    (``UnpicklingError: Weights only load failed``). The package has not been
+    updated, so we pass ``weights_only=False`` on its behalf.
+
+    The patch is process-wide and permanent because StyleTTS2 may load
+    checkpoints lazily after construction. It only affects ``torch.load``
+    calls, and it is idempotent (guarded by ``torch._patched_weights_only``)
+    so multiple backend instances do not stack wrappers.
+
+    Security note: ``weights_only=False`` executes the pickle. Only point this
+    backend at checkpoints downloaded from the project's own sources.
+    """
+    import torch
+
+    if getattr(torch, "_patched_weights_only", False):
+        return
+
+    original_load = torch.load
+
+    def _patched_load(*args, **kwargs):
+        kwargs["weights_only"] = False
+        return original_load(*args, **kwargs)
+
+    _patched_load._bookforge_legacy_unpickle = True  # type: ignore[attr-defined]
+    torch.load = _patched_load
+    torch._patched_weights_only = True  # type: ignore[attr-defined]
+    logger.info("Patched torch.load(weights_only=False) for StyleTTS2 checkpoints")
+
+
 class StyleTTS2Backend(TTSBackend):
     name = "styletts2"
 
@@ -24,6 +57,10 @@ class StyleTTS2Backend(TTSBackend):
     def load_model(self) -> None:
         if self._model is not None:
             return
+
+        # Must run before the package touches a checkpoint: torch >= 2.6
+        # defaults to weights_only=True and StyleTTS2 checkpoints are legacy.
+        _enable_legacy_torch_load()
 
         logger.warning("Loading StyleTTS2 model via PyPI package...")
         try:

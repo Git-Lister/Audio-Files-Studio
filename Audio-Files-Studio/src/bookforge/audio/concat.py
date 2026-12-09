@@ -12,13 +12,22 @@ from pathlib import Path
 FFMPEG_BIN = os.environ.get("BOOKFORGE_FFMPEG", "ffmpeg")
 
 
-def concat_wavs(wav_paths: Iterable[Path], output_path: Path) -> None:
+def concat_wavs(
+    wav_paths: Iterable[Path],
+    output_path: Path,
+    pause_after_index: int | None = None,
+) -> None:
     """Concatenate multiple WAV files into a single WAV.
 
     Every input is first normalised to 24kHz mono 16-bit PCM so the concat
     demuxer never hits a sample-rate/channel mismatch, then the normalized
     files are joined via the concat demuxer with a list file (which also
     avoids Windows command-line length limits).
+
+    When ``pause_after_index`` is given, a 1.5 s silent WAV is generated and
+    inserted immediately after that input (0-based). This is how structural
+    pauses -- e.g. after a chapter heading -- survive into the audio, since
+    the TTS engines themselves ignore newlines.
     """
     wav_list = [p for p in wav_paths if p.exists()]
     if not wav_list:
@@ -28,6 +37,7 @@ def concat_wavs(wav_paths: Iterable[Path], output_path: Path) -> None:
 
     list_file = output_path.with_suffix(".txt")
     normalized_paths: list[Path] = []
+    silence_path: Path | None = None
 
     try:
         # Step 1: Normalize all inputs to 24kHz mono 16-bit PCM.
@@ -55,7 +65,31 @@ def concat_wavs(wav_paths: Iterable[Path], output_path: Path) -> None:
                     f"Format normalization failed for {p.name}: {stderr[-300:]}"
                 )
 
-        # Step 2: Concatenate using the normalized files.
+        # Step 2: Optional structural pause after the requested chunk.
+        if pause_after_index is not None:
+            if not 0 <= pause_after_index < len(normalized_paths):
+                raise ValueError(
+                    f"pause_after_index {pause_after_index} out of range "
+                    f"for {len(normalized_paths)} input(s)"
+                )
+            silence_path = output_path.parent / f"silence_{uuid.uuid4().hex[:4]}.wav"
+            silence_cmd = [
+                FFMPEG_BIN,
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "anullsrc=r=24000:cl=mono",
+                "-t",
+                "1.5",
+                "-c:a",
+                "pcm_s16le",
+                str(silence_path),
+            ]
+            subprocess.run(silence_cmd, check=True, capture_output=True)
+            normalized_paths.insert(pause_after_index + 1, silence_path)
+
+        # Step 3: Concatenate using the normalized files.
         with list_file.open("w", encoding="utf-8") as f:
             for p in normalized_paths:
                 abs_path = p.resolve()
@@ -88,3 +122,5 @@ def concat_wavs(wav_paths: Iterable[Path], output_path: Path) -> None:
         for p in normalized_paths:
             if p.exists():
                 p.unlink()
+        if silence_path is not None and silence_path.exists():
+            silence_path.unlink()

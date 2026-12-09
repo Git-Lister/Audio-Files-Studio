@@ -17,6 +17,11 @@ from .config import PresetConfig
 from .ingest.txt_ingest import BookText, load_txt
 from .process.chunker import Chunk, chunk_chapter
 from .process.cleaner import clean_text
+from .process.tts_formatter import (
+    format_for_tts,
+    is_heading_line,
+    split_leading_heading,
+)
 from .project import BookProject
 from .tts.backend import TTSBackend
 from .voice_profile import VoiceProfile
@@ -230,6 +235,49 @@ class IncrementalProcessor:
             if "id" in m
         ]
 
+    @staticmethod
+    def _prepare_chapter_text(raw: str) -> str:
+        """Clean a chapter and flatten it for TTS, keeping a heading isolated."""
+        text = clean_text(raw)
+        heading, body = split_leading_heading(text)
+        if not heading:
+            return format_for_tts(text)
+        parts = [format_for_tts(heading)]
+        if body:
+            parts.append(format_for_tts(body))
+        return "\n\n".join(parts)
+
+    def _chunk_chapter_text(
+        self, chapter_idx: int, text: str, starting_id: int
+    ) -> list[Chunk]:
+        """Chunk a prepared chapter, giving a leading heading its own chunk.
+
+        ``chunk_chapter`` is deliberately left untouched: it merges short
+        paragraphs into the first chunk, which would swallow a heading. Here
+        the heading is emitted as chunk 0 so the pipeline can insert a pause
+        after it during concatenation.
+        """
+        heading, body = split_leading_heading(text)
+        if not heading:
+            return chunk_chapter(
+                text, self.config, chapter_idx, starting_chunk_id=starting_id
+            )
+
+        head_chunk = Chunk(
+            id=starting_id,
+            chapter_index=chapter_idx,
+            relative_index=0,
+            text=heading,
+            estimated_seconds=(len(heading.split()) / 160.0) * 60.0,
+        )
+        body_chunks = chunk_chapter(
+            body, self.config, chapter_idx, starting_chunk_id=starting_id + 1
+        )
+        # chunk_chapter numbers body chunks from 0; shift them after the heading.
+        for offset, chunk in enumerate(body_chunks, start=1):
+            chunk.relative_index = offset
+        return [head_chunk, *body_chunks]
+
     # ---- Public API ----
     def abort(self):
         self.stop_requested = True
@@ -254,7 +302,7 @@ class IncrementalProcessor:
             min_confidence=self.chapter_min_confidence,
         )
         self.chapter_progress = [
-            ChapterProgress(chapter_index=i, cleaned_text=clean_text(ch))
+            ChapterProgress(chapter_index=i, cleaned_text=self._prepare_chapter_text(ch))
             for i, ch in enumerate(self.book_text.chapters)
         ]
         self.logger.info(f"Found {len(self.chapter_progress)} chapters")
@@ -593,11 +641,8 @@ class IncrementalProcessor:
                         # Legacy project without a chunk index for this chapter:
                         # fall back to re-chunking textually.
                         starting_id = saved_cp[i].get("chunks_count", 0)
-                        cp.chunks = chunk_chapter(
-                            cp.cleaned_text,
-                            self.config,
-                            cp.chapter_index,
-                            starting_chunk_id=starting_id,
+                        cp.chunks = self._chunk_chapter_text(
+                            cp.chapter_index, cp.cleaned_text, starting_id
                         )
         self.logger.info("Resumed progress from previous session")
         return True
@@ -609,11 +654,8 @@ class IncrementalProcessor:
 
         if not cp.chunks:
             starting_chunk_id = len(self._chunk_metadata) if self._chunk_metadata else 0
-            cp.chunks = chunk_chapter(
-                cp.cleaned_text,
-                self.config,
-                chapter_idx,
-                starting_chunk_id=starting_chunk_id,
+            cp.chunks = self._chunk_chapter_text(
+                chapter_idx, cp.cleaned_text, starting_chunk_id
             )
 
         # Pre-flight: if progress says chunks were processed but the WAV
@@ -718,7 +760,18 @@ class IncrementalProcessor:
                     f"Chapter {chapter_idx} missing chunks in concat list. "
                     f"Expected {len(cp.chunks)}, got {len(chunk_wav_files)}"
                 )
-            concat_wavs(chunk_wav_files, chapter_wav)
+            # A heading chunk is read as its own clip; add a real pause after it
+            # because the engines do not turn newlines into silence themselves.
+            pause_after = (
+                0
+                if (
+                    chunk_wav_files
+                    and len(chunk_wav_files) == len(cp.chunks)
+                    and is_heading_line(cp.chunks[0].text)
+                )
+                else None
+            )
+            concat_wavs(chunk_wav_files, chapter_wav, pause_after_index=pause_after)
             cp.chapter_audio_created = True
             self.logger.info(f"Chapter {chapter_idx + 1} complete")
         elif not chunk_wav_files and not cp.chapter_audio_created and cp.error_message is None:
